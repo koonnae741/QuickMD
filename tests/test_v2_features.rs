@@ -1489,4 +1489,43 @@ fn test_audit_hardening_selection_and_context_menu() {
         vh as f32,
     );
     assert_eq!(hit_btn, HoverTarget::SetDefaultMdBtn, "SetDefaultMdBtn must be clickable inside About modal");
+
+    // DonateBtn must be clickable inside About modal
+    let about_donate_box = painter
+        .ui_boxes
+        .iter()
+        .find(|hb| hb.target == HoverTarget::DonateBtn)
+        .expect("About modal must register DonateBtn hitbox")
+        .clone();
+    assert_eq!(
+        painter.hit_test(
+            about_donate_box.x + about_donate_box.w * 0.5,
+            about_donate_box.y + about_donate_box.h * 0.5,
+            &opts,
+            vh as f32,
+        ),
+        HoverTarget::DonateBtn,
+        "DonateBtn must be clickable inside About modal"
+    );
+
+    // DonateBtn must also be clickable on the Welcome screen
+    opts.about_open = false;
+    opts.modal_anim = 0.0;
+    paint_document_with_options(&mut painter, &mut canvas.as_mut(), &mut engine, &embed, vw, vh, None, true, &opts);
+    let welcome_donate_box = painter
+        .ui_boxes
+        .iter()
+        .find(|hb| hb.target == HoverTarget::DonateBtn)
+        .expect("Welcome screen must register DonateBtn hitbox")
+        .clone();
+    assert_eq!(
+        painter.hit_test(
+            welcome_donate_box.x + welcome_donate_box.w * 0.5,
+            welcome_donate_box.y + welcome_donate_box.h * 0.5,
+            &opts,
+            vh as f32,
+        ),
+        HoverTarget::DonateBtn,
+        "DonateBtn must be clickable on Welcome screen"
+    );
 }

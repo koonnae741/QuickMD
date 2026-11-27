@@ -9,6 +9,7 @@ All notable changes to **QuickMD** are documented in this file.
   - Supports partial word/sentence dragging inside a single block, double-click word selection, triple-click block selection, I-beam (`CursorIcon::Text`) hover feedback, and drag-over-link disambiguation (click opens link, drag >= 5px selects text).
   - Cleanly strips Thai `\u{200B}` (ZWSP) word-break hints on copy and preserves `\t`/`\n` table/list/code structure plus full `Callout` title & body extraction.
 - **Native right-click context menu:** Added theme-aware floating context menu (`Copy`, `Copy Link Address`, `Copy Code Block`, `Select All`, `Copy Raw Markdown`) that preserves active text selection on right-click and closes automatically on outside click, `Esc`, scroll, or resize.
+- **Native Support QuickMD button & GitHub Sponsoring:** Added Quiet Luxury `Support QuickMD` pill with vector heart icon to the Welcome screen and About modal (opens Stripe checkout strictly on explicit click, zero background network calls), plus `.github/FUNDING.yml` and README support sections.
 - **Regression test coverage:** Added `test_audit_hardening_selection_and_context_menu` verifying UTF-8 badge safety, nested HTML recursion bounds, HTML `<th>`/`<br>` conversion, double-encoded UNC/drive-relative path blocking, Mermaid edge-explosion rejection, character-level selection, context menu hitboxes, and About modal `SetDefaultMdBtn`.
 
 ### Security
@@ -32,8 +33,8 @@ All notable changes to **QuickMD** are documented in this file.
 - **Thai word segmentation caching:** Cached `icu_segmenter::WordSegmenterBorrowed<'static>` via `OnceLock` in `doc_layout::shaper::thai`.
 
 ### Checksums
-- `QuickMD-3.0.0-windows-x64.msi` (`4,755,456 bytes`): `DAA02A6DC5FCBAEF7506A71D6C48D1E57B80DBCFECE512E61A8C8E5338028CE1`
-- `QuickMD3.exe` (`7,595,520 bytes`): `55CA4FB8A34E4983386FC54DBCC17EA600B46E1783F17E9F511A725F32EAFDE2`
+- `QuickMD-3.0.0-windows-x64.msi` (`4,759,552 bytes`): `467A9A9A8D04DB24A52CA38B55AC5BF02948D2DD34F0612EAA471118580F54AA`
+- `QuickMD3.exe` (`7,600,128 bytes`): `340FCDE3E5D27758E3CE39CED996CDC73AC892E768D5D0DF98AEDAE11C53BC0B`
 
 ---
 

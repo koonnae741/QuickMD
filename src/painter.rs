@@ -28,6 +28,7 @@ pub const WIDE_CONTENT_WIDTH: f32 = 1200.0;
 pub const OUTLINE_WIDTH: f32 = 260.0;
 pub const SCROLLBAR_WIDTH: f32 = 8.0;
 pub const CONTENT_TOP_PADDING: f32 = 28.0;
+pub const DONATE_URL: &str = "https://buy.stripe.com/3cI8wP8Xddbff5N3v53VC00";
 
 // Thai tone-mark clearance guard, per spec: ceil(size * 1.45 + 8px).
 const THAI_LINE_CLEARANCE_MULT: f32 = 1.45;
@@ -207,6 +208,7 @@ pub enum HoverTarget {
     DiagramClose,
     DiagramLightboxBackdrop,
     SetDefaultMdBtn,
+    DonateBtn,
     ContextMenuBg,
     ContextMenuItem(usize),
 }
@@ -260,6 +262,7 @@ impl HoverTarget {
             Self::DiagramFit => Some("Fit Diagram to Window (F)".into()),
             Self::DiagramClose => Some("Close Viewer (Esc)".into()),
             Self::SetDefaultMdBtn => Some("Register QuickMD for .md / .markdown files".into()),
+            Self::DonateBtn => Some("Support QuickMD Development (Opens Stripe in Browser)".into()),
             _ => None,
         }
     }
@@ -501,6 +504,7 @@ pub struct ViewOptions {
     pub context_menu: ContextMenuState,
     pub default_md_state: DefaultAssociationState,
     pub default_md_btn_hover: f32,
+    pub donate_btn_hover: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -745,6 +749,7 @@ impl Default for ViewOptions {
             context_menu: ContextMenuState::default(),
             default_md_state: DefaultAssociationState::NotRegistered,
             default_md_btn_hover: 0.0,
+            donate_btn_hover: 0.0,
         }
     }
 }
@@ -982,6 +987,7 @@ impl ViewOptions {
         step(&mut self.welcome_drop_hover, if drop_hov { 1.0 } else { 0.0 }, 18.0, &mut active);
         step(&mut self.welcome_btn_hover, if self.hover == HoverTarget::WelcomeChooseBtn { 1.0 } else { 0.0 }, 22.0, &mut active);
         step(&mut self.default_md_btn_hover, if self.hover == HoverTarget::SetDefaultMdBtn { 1.0 } else { 0.0 }, 22.0, &mut active);
+        step(&mut self.donate_btn_hover, if self.hover == HoverTarget::DonateBtn { 1.0 } else { 0.0 }, 22.0, &mut active);
 
         let sb_hov = self.hover == HoverTarget::Scrollbar || self.scrollbar_dragging;
         step(&mut self.scrollbar_hover, if sb_hov { 1.0 } else { 0.0 }, 20.0, &mut active);
@@ -1257,7 +1263,7 @@ impl Painter {
         // 2. When a modal is open, block background targets and allow interactive modal buttons
         if opts.stats_open || opts.about_open {
             for hb in self.ui_boxes.iter().rev() {
-                if matches!(hb.target, HoverTarget::ModalClose | HoverTarget::SetDefaultMdBtn)
+                if matches!(hb.target, HoverTarget::ModalClose | HoverTarget::SetDefaultMdBtn | HoverTarget::DonateBtn)
                     && hb.contains(mx, my)
                 {
                     return hb.target.clone();
@@ -2387,23 +2393,76 @@ fn draw_welcome_screen(
         );
     }
 
-    // 6. Set as Default .md Action Button (auto-hides once DefaultActive)
-    if let Some(label) = default_md_button_label(opts.default_md_state) {
-        let label_w = measure_ui_text_width(font_system, label, 13.0, Weight::MEDIUM, BODY_FAMILIES);
-        let pill_w = (label_w + 56.0).max(196.0).min(card_w);
-        let pill_h = 36.0;
-        let pill_x = center_x - pill_w / 2.0;
-        let pill_y = grid_y + row_h * 2.0 + 12.0 + 20.0;
-        if pill_y + pill_h <= vh - STATUS_BAR_HEIGHT - 8.0 {
-            draw_default_md_button(
+    // 6. Bottom Action Row: [Set as Default .md] (auto-hides once DefaultActive) + [♥ Support QuickMD]
+    let pill_h = 36.0;
+    let pill_y = grid_y + row_h * 2.0 + 12.0 + 20.0;
+    if pill_y + pill_h <= vh - STATUS_BAR_HEIGHT - 8.0 {
+        let support_label = "Support QuickMD";
+        let support_tw = measure_ui_text_width(font_system, support_label, 13.0, Weight::MEDIUM, BODY_FAMILIES);
+        let support_w = (support_tw + 52.0).max(176.0).min(card_w);
+
+        if let Some(def_label) = default_md_button_label(opts.default_md_state) {
+            let def_tw = measure_ui_text_width(font_system, def_label, 13.0, Weight::MEDIUM, BODY_FAMILIES);
+            let def_w = (def_tw + 56.0).max(196.0);
+            let gap = 12.0;
+            let combined_w = def_w + gap + support_w;
+            if combined_w <= card_w {
+                let start_x = center_x - combined_w / 2.0;
+                draw_default_md_button(
+                    painter,
+                    pixmap,
+                    font_system,
+                    pal,
+                    opts,
+                    start_x,
+                    pill_y,
+                    def_w,
+                    pill_h,
+                    pal.bg_secondary,
+                    1.0,
+                    true,
+                );
+                draw_support_button(
+                    painter,
+                    pixmap,
+                    font_system,
+                    pal,
+                    opts,
+                    start_x + def_w + gap,
+                    pill_y,
+                    support_w,
+                    pill_h,
+                    pal.bg_secondary,
+                    1.0,
+                    true,
+                );
+            } else {
+                let clamped_def_w = def_w.min(card_w);
+                draw_default_md_button(
+                    painter,
+                    pixmap,
+                    font_system,
+                    pal,
+                    opts,
+                    center_x - clamped_def_w / 2.0,
+                    pill_y,
+                    clamped_def_w,
+                    pill_h,
+                    pal.bg_secondary,
+                    1.0,
+                    true,
+                );
+            }
+        } else {
+            draw_support_button(
                 painter,
                 pixmap,
                 font_system,
                 pal,
                 opts,
-                pill_x,
+                center_x - support_w / 2.0,
                 pill_y,
-                pill_w,
+                support_w,
                 pill_h,
                 pal.bg_secondary,
                 1.0,
@@ -2411,6 +2470,101 @@ fn draw_welcome_screen(
             );
         }
     }
+}
+
+/// Renders the Quiet Luxury "Support QuickMD" pill with a crisp vector heart icon.
+fn draw_support_button(
+    painter: &mut Painter,
+    pixmap: &mut PixmapMut,
+    font_system: &mut FontSystem,
+    pal: &ThemePalette,
+    opts: &ViewOptions,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    surface_bg: Color,
+    alpha: f32,
+    push_hitbox: bool,
+) {
+    if push_hitbox {
+        painter.push_hitbox(x, y, w, h, HoverTarget::DonateBtn);
+    }
+    let ht = if !opts.anim_ticked {
+        if opts.hover == HoverTarget::DonateBtn { 1.0 } else { 0.0 }
+    } else {
+        opts.donate_btn_hover.clamp(0.0, 1.0)
+    };
+    let lift = -1.5 * ht;
+    let draw_y = y + lift;
+    let rose = Color::from_rgba8(244, 63, 94, 255); // Warm editorial coral-rose (#F43F5E)
+
+    if ht > 0.01 {
+        fill_rounded_rect(
+            pixmap,
+            x - 1.5,
+            draw_y + 2.5,
+            w + 3.0,
+            h + 1.0,
+            9.5,
+            with_alpha(rose, 0.14 * ht * alpha),
+        );
+    }
+
+    let bg = lerp_color(surface_bg, lerp_color(pal.bg_tertiary, rose, 0.14), ht);
+    let border = lerp_color(pal.border_default, rose, 0.72 * ht);
+    fill_rounded_rect(pixmap, x, draw_y, w, h, 8.0, with_alpha(bg, alpha));
+    stroke_rounded_rect(pixmap, x, draw_y, w, h, 8.0, with_alpha(border, alpha), 1.0);
+
+    let label = "Support QuickMD";
+    let text_w = measure_ui_text_width(font_system, label, 13.0, Weight::MEDIUM, BODY_FAMILIES);
+    let icon_gap = 8.0;
+    let icon_w = 14.0;
+    let content_x = x + (w - (icon_w + icon_gap + text_w)) / 2.0;
+    let cx = content_x + icon_w * 0.5;
+    let cy = draw_y + h * 0.5 + 0.5;
+
+    // Crisp vector heart (smooth cubic Bezier silhouette)
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx, cy + 4.8);
+    pb.cubic_to(cx - 1.4, cy + 3.4, cx - 5.8, cy + 0.6, cx - 5.8, cy - 2.0);
+    pb.cubic_to(cx - 5.8, cy - 4.2, cx - 3.9, cy - 5.3, cx - 2.3, cy - 5.3);
+    pb.cubic_to(cx - 1.1, cy - 5.3, cx - 0.3, cy - 4.6, cx, cy - 3.7);
+    pb.cubic_to(cx + 0.3, cy - 4.6, cx + 1.1, cy - 5.3, cx + 2.3, cy - 5.3);
+    pb.cubic_to(cx + 3.9, cy - 5.3, cx + 5.8, cy - 4.2, cx + 5.8, cy - 2.0);
+    pb.cubic_to(cx + 5.8, cy + 0.6, cx + 1.4, cy + 3.4, cx, cy + 4.8);
+    pb.close();
+    if let Some(heart_path) = pb.finish() {
+        let mut fill_paint = Paint::default();
+        fill_paint.anti_alias = true;
+        fill_paint.set_color(with_alpha(rose, (0.20 + 0.78 * ht) * alpha));
+        pixmap.fill_path(&heart_path, &fill_paint, FillRule::Winding, Transform::identity(), None);
+
+        let mut stroke_paint = Paint::default();
+        stroke_paint.anti_alias = true;
+        stroke_paint.set_color(with_alpha(rose, (0.82 + 0.18 * ht) * alpha));
+        let stroke = Stroke {
+            width: 1.35,
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Default::default()
+        };
+        pixmap.stroke_path(&heart_path, &stroke_paint, &stroke, Transform::identity(), None);
+    }
+
+    let text_color = lerp_color(pal.text_primary, pal.text_heading, ht);
+    draw_ui_text_line(
+        painter,
+        pixmap,
+        font_system,
+        label,
+        content_x + icon_w + icon_gap,
+        draw_y + (h - 16.0) * 0.5,
+        13.0,
+        Weight::MEDIUM,
+        with_alpha(text_color, alpha),
+        BODY_FAMILIES,
+    );
 }
 
 fn default_md_button_label(state: DefaultAssociationState) -> Option<&'static str> {
@@ -3106,7 +3260,7 @@ fn draw_about_modal(
     };
     let show_default_btn = opts.default_md_state != DefaultAssociationState::DefaultActive;
     let base_w = 390.0_f32.min(vw - 32.0);
-    let base_h = if show_default_btn { 344.0 } else { 292.0 };
+    let base_h = if show_default_btn { 392.0 } else { 344.0 };
     let pop_w = base_w * scale;
     let pop_h = base_h * scale;
     let pop_x = (vw - pop_w) / 2.0;
@@ -3252,10 +3406,27 @@ fn draw_about_modal(
         BODY_FAMILIES,
     );
 
+    // Support QuickMD Action Button (Quiet Luxury rose heart pill)
+    let support_btn_y = box_y + box_h + 14.0;
+    let btn_h = 36.0;
+    draw_support_button(
+        painter,
+        pixmap,
+        font_system,
+        pal,
+        opts,
+        box_x,
+        support_btn_y,
+        box_w,
+        btn_h,
+        pal.bg_tertiary,
+        a,
+        opts.about_open,
+    );
+
     // Default .md Association Button (shown only when not yet active)
     if show_default_btn {
-        let btn_y = box_y + box_h + 14.0;
-        let btn_h = 36.0;
+        let btn_y = support_btn_y + btn_h + 10.0;
         draw_default_md_button(
             painter,
             pixmap,
@@ -6191,12 +6362,14 @@ mod tests_verified {
         painter.ui_boxes.clear();
         draw_about_modal(&mut painter, &mut pixmap.as_mut(), &mut font_system, &pal, &opts, 1.0, 1280.0, 800.0);
         assert!(!painter.ui_boxes.iter().any(|b| b.target == HoverTarget::SetDefaultMdBtn));
-        assert_eq!(painter.modal_card_rect.map(|(_, _, _, h)| h.round() as i32), Some(292));
+        assert!(painter.ui_boxes.iter().any(|b| b.target == HoverTarget::DonateBtn));
+        assert_eq!(painter.modal_card_rect.map(|(_, _, _, h)| h.round() as i32), Some(344));
 
         opts.default_md_state = DefaultAssociationState::NeedsWindowsConfirmation;
         painter.ui_boxes.clear();
         draw_about_modal(&mut painter, &mut pixmap.as_mut(), &mut font_system, &pal, &opts, 1.0, 1280.0, 800.0);
         assert!(painter.ui_boxes.iter().any(|b| b.target == HoverTarget::SetDefaultMdBtn));
-        assert_eq!(painter.modal_card_rect.map(|(_, _, _, h)| h.round() as i32), Some(344));
+        assert!(painter.ui_boxes.iter().any(|b| b.target == HoverTarget::DonateBtn));
+        assert_eq!(painter.modal_card_rect.map(|(_, _, _, h)| h.round() as i32), Some(392));
     }
 }

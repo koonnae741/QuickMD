@@ -15,14 +15,15 @@ QuickMD 3.0 replaces the previous WebView2-based architecture with a pure Rust r
 * **Default `.md` UI & hardened launch security:** Added an auto-hiding "Set as Default .md" button (Welcome screen and About modal) backed by Windows `UserChoiceLatest` detection, tightened percent-encoded UNC/device path rejection (including double-encoded UNC and drive-relative paths), removed `.svg` from shell launch allowlists, and enforced System32 path resolution for external commands.
 * **Character-level text selection & native right-click menu:** Implemented pixel-exact character selection (single-block drag, double-click word, triple-click block, I-beam cursor, Callout/Table/Code/Thai ZWSP-clean copy) and a theme-aware right-click context menu (`Copy`, `Copy Link Address`, `Copy Code Block`, `Select All`, `Copy Raw Markdown`).
 * **Crash, DoS & parser hardening:** Fixed non-ASCII Shields.io badge UTF-8 panic, bounded nested HTML `<a>` recursion and `PixmapCache`/Math/Mermaid limits, cached Lightbox Mermaid renders and ICU Thai word segmentation, fixed HTML `<th>`/`<br>`/attribute parsing, synced Ctrl+F highlights across `InlineCode`/`CodeBlock`/`Callout`, fixed About modal default-app button hitbox, and upgraded the MSI installer (`AllowSameVersionUpgrades`, `OpenWithProgids`, `Applications\QuickMD.exe`).
+* **Support QuickMD button:** Added a subtle Quiet Luxury `Support QuickMD` button (Welcome screen and About modal) and GitHub `.github/FUNDING.yml` sponsorship link while preserving 100% air-gapped zero-telemetry behavior.
 
 ### Verification and checksums
 
 * **Installer:** `QuickMD-3.0.0-windows-x64.msi`
-* **File size:** 4,755,456 bytes (4.54 MB)
-* **SHA-256:** `DAA02A6DC5FCBAEF7506A71D6C48D1E57B80DBCFECE512E61A8C8E5338028CE1`
+* **File size:** 4,759,552 bytes (4.54 MB)
+* **SHA-256:** `467A9A9A8D04DB24A52CA38B55AC5BF02948D2DD34F0612EAA471118580F54AA`
 
 * **Standalone binary:** `QuickMD3.exe`
-* **File size:** 7,595,520 bytes (7.24 MB)
-* **SHA-256:** `55CA4FB8A34E4983386FC54DBCC17EA600B46E1783F17E9F511A725F32EAFDE2`
+* **File size:** 7,600,128 bytes (7.25 MB)
+* **SHA-256:** `340FCDE3E5D27758E3CE39CED996CDC73AC892E768D5D0DF98AEDAE11C53BC0B`
 * **Target:** `x86_64-pc-windows-msvc`

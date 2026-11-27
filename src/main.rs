@@ -1438,6 +1438,10 @@ fn handle_mouse_click(state: &mut AppState, window: &tao::window::Window) {
             window.request_redraw();
             return;
         }
+        if hit == HoverTarget::DonateBtn && state.view_opts.about_open {
+            open_donate_page(state, window);
+            return;
+        }
         if let Some((cx, cy, cw, ch)) = state.painter.modal_card_rect {
             let outside_card = mx < cx || mx > cx + cw || my < cy || my > cy + ch;
             if outside_card {
@@ -1544,6 +1548,10 @@ fn handle_mouse_click(state: &mut AppState, window: &tao::window::Window) {
         HoverTarget::SetDefaultMdBtn => {
             state.register_as_default_md();
             window.request_redraw();
+        }
+
+        HoverTarget::DonateBtn => {
+            open_donate_page(state, window);
         }
 
         HoverTarget::WelcomeShortcut(_) => {}
@@ -1703,6 +1711,18 @@ fn handle_mouse_click(state: &mut AppState, window: &tao::window::Window) {
 
         _ => {}
     }
+}
+
+fn open_donate_page(state: &mut AppState, window: &tao::window::Window) {
+    #[cfg(target_os = "windows")]
+    {
+        let rundll32 = bridge::windows_system_binary(r"System32\rundll32.exe");
+        let _ = std::process::Command::new(rundll32)
+            .args(["url.dll,FileProtocolHandler", painter::DONATE_URL])
+            .spawn();
+    }
+    state.show_toast("Opening Support Page in Browser — Thank you!");
+    window.request_redraw();
 }
 
 fn pick_and_load_file(state: &mut AppState, window: &tao::window::Window, vw: f32, vh: f32) {

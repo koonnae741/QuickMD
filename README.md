@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/Rust-2024%20Edition-DEA584.svg?style=for-the-badge&logo=rust" alt="Rust Edition">
   <img src="https://img.shields.io/badge/Telemetry-Zero%20%7C%20Air--Gapped-green.svg?style=for-the-badge" alt="Zero Telemetry">
   <img src="https://img.shields.io/badge/Engine-Pure%20Native%20Rust-purple.svg?style=for-the-badge" alt="Pure Native Rust">
+  <a href="https://buy.stripe.com/3cI8wP8Xddbff5N3v53VC00"><img src="https://img.shields.io/badge/Support-QuickMD%20%E2%99%A5-F43F5E.svg?style=for-the-badge" alt="Support QuickMD"></a>
 </p>
 
 <p align="center">
@@ -165,7 +166,7 @@ winget install --manifest installer/winget
 
 ```powershell
 Get-FileHash -Algorithm SHA256 "QuickMD-3.0.0-windows-x64.msi"
-# Expected: DAA02A6DC5FCBAEF7506A71D6C48D1E57B80DBCFECE512E61A8C8E5338028CE1
+# Expected: 467A9A9A8D04DB24A52CA38B55AC5BF02948D2DD34F0612EAA471118580F54AA
 ```
 
 #### Method 3: Command line
@@ -194,6 +195,18 @@ QuickMD3.exe --unregister
 | **Gemini 3.8** | **~45%** |
 | **Gemini 4 Argon** | **~40%** |
 | **Gemini 4 Hydro** | **~15%** |
+
+---
+
+### Support QuickMD
+
+QuickMD is 100% free, open-source (MIT), and strictly air-gapped with zero ads or telemetry. If it saves you time every day, you can support ongoing development directly via Stripe:
+
+<p>
+  <a href="https://buy.stripe.com/3cI8wP8Xddbff5N3v53VC00">
+    <img src="https://img.shields.io/badge/Support_QuickMD_%E2%99%A5-Stripe_Checkout-F43F5E?style=for-the-badge" alt="Support QuickMD via Stripe">
+  </a>
+</p>
 
 ---
 
@@ -290,7 +303,7 @@ winget install --manifest installer/winget
 ตรวจสอบความถูกต้องของไฟล์:
 ```powershell
 Get-FileHash -Algorithm SHA256 "QuickMD-3.0.0-windows-x64.msi"
-# ค่าที่ถูกต้อง: DAA02A6DC5FCBAEF7506A71D6C48D1E57B80DBCFECE512E61A8C8E5338028CE1
+# ค่าที่ถูกต้อง: 467A9A9A8D04DB24A52CA38B55AC5BF02948D2DD34F0612EAA471118580F54AA
 ```
 
 ---
@@ -306,6 +319,18 @@ Get-FileHash -Algorithm SHA256 "QuickMD-3.0.0-windows-x64.msi"
 | **Gemini 3.8** | **~45%** |
 | **Gemini 4 Argon** | **~40%** |
 | **Gemini 4 Hydro** | **~15%** |
+
+---
+
+### สนับสนุนผู้พัฒนา
+
+QuickMD พัฒนาและแจกจ่ายฟรีแบบโอเพนซอร์ส 100% (MIT) ไม่มีโฆษณาและไม่มีการเก็บข้อมูลการใช้งาน หากโปรแกรมช่วยให้คุณทำงานสะดวกขึ้น สามารถร่วมสนับสนุนการพัฒนาต่อได้ผ่าน Stripe:
+
+<p>
+  <a href="https://buy.stripe.com/3cI8wP8Xddbff5N3v53VC00">
+    <img src="https://img.shields.io/badge/%E0%B8%AA%E0%B8%99%E0%B8%B1%E0%B8%9A%E0%B8%AA%E0%B8%99%E0%B8%B8%E0%B8%99_QuickMD_%E2%99%A5-Stripe-F43F5E?style=for-the-badge" alt="สนับสนุน QuickMD ผ่าน Stripe">
+  </a>
+</p>
 
 ---
 

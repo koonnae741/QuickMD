@@ -16,7 +16,7 @@ FileExtensions:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/koonnae741/QuickMD/releases/download/v3.0.0/QuickMD-3.0.0-windows-x64.msi
-    InstallerSha256: DAA02A6DC5FCBAEF7506A71D6C48D1E57B80DBCFECE512E61A8C8E5338028CE1
-    ProductCode: '{9F2EEC66-DF97-4DB2-843A-E25B65A7E88D}'
+    InstallerSha256: 467A9A9A8D04DB24A52CA38B55AC5BF02948D2DD34F0612EAA471118580F54AA
+    ProductCode: '{15399F74-34BB-478A-8FBD-BB613AB2001A}'
 ManifestType: installer
 ManifestVersion: 1.6.0
