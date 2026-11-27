@@ -138,6 +138,7 @@ graph TD
 | :--- | :--- | :--- |
 | <kbd>Ctrl</kbd> + <kbd>O</kbd> | Open file | Launches the native file picker |
 | <kbd>Ctrl</kbd> + <kbd>F</kbd> | Search | In-page text search with match counts |
+| <kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>Ctrl</kbd> + <kbd>A</kbd> | Copy / Select All | Character-level selection + right-click context menu |
 | <kbd>Ctrl</kbd> + <kbd>T</kbd> | Toggle outline | Opens or closes the heading sidebar |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> | Cycle theme | Rotates through the five built-in palettes |
 | <kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd> | Zoom | Scales font size between 80% and 160% |
@@ -164,7 +165,7 @@ winget install --manifest installer/winget
 
 ```powershell
 Get-FileHash -Algorithm SHA256 "QuickMD-3.0.0-windows-x64.msi"
-# Expected: C0CDC1F42242537E7FDBF5A7479E6FB85FAE0E197F966586E3C4475BE0522E49
+# Expected: DAA02A6DC5FCBAEF7506A71D6C48D1E57B80DBCFECE512E61A8C8E5338028CE1
 ```
 
 #### Method 3: Command line
@@ -218,7 +219,7 @@ cargo build --release
 To build the MSI installer:
 ```cmd
 candle.exe -nologo -arch x64 -out installer\quickmd.wixobj installer\quickmd.wxs
-light.exe -nologo -ext WixUIExtension -sval -out installer\QuickMD-3.0.0-windows-x64.msi installer\quickmd.wixobj
+light.exe -nologo -ext WixUIExtension -spdb -sice:ICE61 -out installer\QuickMD-3.0.0-windows-x64.msi installer\quickmd.wixobj
 ```
 
 ---
@@ -263,6 +264,7 @@ QuickMD เป็นโปรแกรมเปิดอ่านไฟล์ Ma
 | :--- | :--- | :--- |
 | <kbd>Ctrl</kbd> + <kbd>O</kbd> | เปิดไฟล์ | เรียกหน้าต่างเลือกไฟล์ของระบบ |
 | <kbd>Ctrl</kbd> + <kbd>F</kbd> | ค้นหาข้อความ | ค้นหาคำในเอกสารพร้อมแสดงจำนวนคำที่พบ |
+| <kbd>Ctrl</kbd> + <kbd>C</kbd> / <kbd>Ctrl</kbd> + <kbd>A</kbd> | คัดลอก / เลือกทั้งหมด | ลากคลุมรายตัวอักษร + เมนูคลิกขวา Copy |
 | <kbd>Ctrl</kbd> + <kbd>T</kbd> | แถบสารบัญ | แสดงหรือซ่อนแถบหัวข้อโครงสร้างเอกสาร |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd> | เปลี่ยนธีม | วนสลับธีม 5 รูปแบบ |
 | <kbd>Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd> | ซูม | ปรับขนาดอักษรระหว่าง 80% ถึง 160% |
@@ -288,7 +290,7 @@ winget install --manifest installer/winget
 ตรวจสอบความถูกต้องของไฟล์:
 ```powershell
 Get-FileHash -Algorithm SHA256 "QuickMD-3.0.0-windows-x64.msi"
-# ค่าที่ถูกต้อง: C0CDC1F42242537E7FDBF5A7479E6FB85FAE0E197F966586E3C4475BE0522E49
+# ค่าที่ถูกต้อง: DAA02A6DC5FCBAEF7506A71D6C48D1E57B80DBCFECE512E61A8C8E5338028CE1
 ```
 
 ---
