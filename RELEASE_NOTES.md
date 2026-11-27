@@ -12,15 +12,17 @@ QuickMD 3.0 replaces the previous WebView2-based architecture with a pure Rust r
 * **Thai text handling:** Integrated ICU dictionary word segmentation with vertical clearance for vowels and tone marks to prevent character clipping.
 * **Local security bounds:** Enforces a 32MB limit on document and image loading, restricts diagram graph sizes, and blocks UNC path lookups to prevent NTLM credential leaks.
 * **Windows installer:** Built a 64-bit MSI package that registers file associations for `.md`, `.markdown`, `.mdown`, and `.mkd` files along with an Explorer context menu entry.
-* **Default `.md` UI & hardened launch security:** Added an auto-hiding "Set as Default .md" button (Welcome screen and About modal) backed by Windows `UserChoiceLatest` detection, tightened percent-encoded UNC/device path rejection, removed `.svg` from shell launch allowlists, and enforced System32 path resolution for external commands.
+* **Default `.md` UI & hardened launch security:** Added an auto-hiding "Set as Default .md" button (Welcome screen and About modal) backed by Windows `UserChoiceLatest` detection, tightened percent-encoded UNC/device path rejection (including double-encoded UNC and drive-relative paths), removed `.svg` from shell launch allowlists, and enforced System32 path resolution for external commands.
+* **Character-level text selection & native right-click menu:** Implemented pixel-exact character selection (single-block drag, double-click word, triple-click block, I-beam cursor, Callout/Table/Code/Thai ZWSP-clean copy) and a theme-aware right-click context menu (`Copy`, `Copy Link Address`, `Copy Code Block`, `Select All`, `Copy Raw Markdown`).
+* **Crash, DoS & parser hardening:** Fixed non-ASCII Shields.io badge UTF-8 panic, bounded nested HTML `<a>` recursion and `PixmapCache`/Math/Mermaid limits, cached Lightbox Mermaid renders and ICU Thai word segmentation, fixed HTML `<th>`/`<br>`/attribute parsing, synced Ctrl+F highlights across `InlineCode`/`CodeBlock`/`Callout`, fixed About modal default-app button hitbox, and upgraded the MSI installer (`AllowSameVersionUpgrades`, `OpenWithProgids`, `Applications\QuickMD.exe`).
 
 ### Verification and checksums
 
 * **Installer:** `QuickMD-3.0.0-windows-x64.msi`
-* **File size:** 4,734,976 bytes (4.52 MB)
-* **SHA-256:** `C0CDC1F42242537E7FDBF5A7479E6FB85FAE0E197F966586E3C4475BE0522E49`
+* **File size:** 4,755,456 bytes (4.54 MB)
+* **SHA-256:** `DAA02A6DC5FCBAEF7506A71D6C48D1E57B80DBCFECE512E61A8C8E5338028CE1`
 
 * **Standalone binary:** `QuickMD3.exe`
-* **File size:** 7,552,000 bytes (7.20 MB)
-* **SHA-256:** `89FE2D9A1E8D6B04F89B183B9026039140F7868D6B5C8F156168746C5A5E35C7`
+* **File size:** 7,595,520 bytes (7.24 MB)
+* **SHA-256:** `55CA4FB8A34E4983386FC54DBCC17EA600B46E1783F17E9F511A725F32EAFDE2`
 * **Target:** `x86_64-pc-windows-msvc`

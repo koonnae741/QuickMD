@@ -960,7 +960,8 @@ mod tests {
         };
         let cfg = LayoutConfig::default();
         let line = (cfg.code_font_size * 1.45 + 8.0).ceil();
-        let expected = (100_000.0 * line + 2.0 * cfg.code_padding).ceil();
+        let header_extra = 12.0;
+        let expected = (100_000.0 * line + 2.0 * cfg.code_padding + header_extra).ceil();
         assert_eq!(layout.geometries[0].height, expected);
         assert_eq!(layout.visible_range(1_000_000.0, 900.0, 600.0), 0..1);
     }

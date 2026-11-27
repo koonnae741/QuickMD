@@ -430,7 +430,10 @@ pub mod thai {
             return;
         }
         out.reserve(text.len() + text.len() / 6);
-        let segmenter = icu_segmenter::WordSegmenter::new_dictionary(Default::default());
+        static WORD_SEGMENTER: std::sync::OnceLock<icu_segmenter::WordSegmenterBorrowed<'static>> =
+            std::sync::OnceLock::new();
+        let segmenter = WORD_SEGMENTER
+            .get_or_init(|| icu_segmenter::WordSegmenter::new_dictionary(Default::default()));
         let mut last = 0;
         for boundary in segmenter.segment_str(text) {
             if boundary == 0 || boundary >= text.len() {

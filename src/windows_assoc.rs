@@ -238,6 +238,13 @@ pub fn unregister_associations() -> Result<(), String> {
     if let Ok(classes) = hkcu.open_subkey_with_flags(r"Software\Classes", KEY_ALL_ACCESS) {
         let _ = classes.delete_subkey_all(PROG_ID);
         let _ = classes.delete_subkey_all(r"*\shell\OpenWithQuickMD");
+        if let Ok(exe_path) = std::env::current_exe() {
+            if let Some(exe_name) = exe_path.file_name().and_then(|n| n.to_str()) {
+                let _ = classes.delete_subkey_all(format!(r"Applications\{}", exe_name));
+            }
+        }
+        let _ = classes.delete_subkey_all(r"Applications\QuickMD.exe");
+        let _ = classes.delete_subkey_all(r"Applications\QuickMD3.exe");
         remove_legacy_entries(&classes);
         for ext in EXTENSIONS {
             if let Ok(ext_key) = classes.open_subkey_with_flags(ext, KEY_ALL_ACCESS) {

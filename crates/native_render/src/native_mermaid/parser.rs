@@ -173,9 +173,23 @@ impl<'a> Parser<'a> {
         all_affected_nodes.extend(prev_group.clone());
 
         while let Some((edge_type, label)) = self.parse_edge_operator()? {
+            const MAX_PARSED_EDGES: usize = 2048;
+            const MAX_PARSED_NODES: usize = 512;
             let next_group = self.parse_node_group(graph)?;
+            if graph.nodes.len() > MAX_PARSED_NODES {
+                return Err(MermaidError::Parse {
+                    message: format!("diagram exceeds maximum node limit ({MAX_PARSED_NODES})"),
+                    span: self.peek_span(),
+                });
+            }
             for from_id in &prev_group {
                 for to_id in &next_group {
+                    if graph.edges.len() >= MAX_PARSED_EDGES {
+                        return Err(MermaidError::Parse {
+                            message: format!("diagram exceeds maximum edge limit ({MAX_PARSED_EDGES})"),
+                            span: self.peek_span(),
+                        });
+                    }
                     graph.edges.push(DiagramEdge::new(
                         from_id.clone(),
                         to_id.clone(),

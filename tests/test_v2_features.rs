@@ -1330,3 +1330,163 @@ fn test_profile_agents_md() {
     println!("Slow frames (>=8ms): {} / {}", slow_frames, frame_count);
     println!("Max frame paint time: {:?} at scroll_y={:.0}", max_frame_time, max_frame_scroll_y);
 }
+
+#[test]
+fn test_audit_hardening_selection_and_context_menu() {
+    use doc_layout::ast::parse_shields_badge_url as parse_prod_badge_url;
+    use doc_layout::DocumentLayoutEngine;
+    use native_render::native_mermaid::{self, DiagramTheme};
+    use quickmd_lib::bridge::{
+        convert_html_table_to_markdown, preprocess_markdown, resolve_safe_local_path,
+        DarkDiagramTheme, RealEmbedMeasurer, SharedFonts,
+    };
+    use quickmd_lib::painter::{
+        paint_document_with_options, ContextMenuAction, ContextMenuItem, HoverTarget, Painter,
+        ReadingWidthMode, TextSelection, ThemeMode, ViewOptions,
+    };
+
+    // 1. SEC: Non-ASCII 6-byte UTF-8 badge color must NEVER panic
+    let non_ascii_badge = parse_prod_badge_url("https://img.shields.io/badge/Thai-Test-กข");
+    assert!(non_ascii_badge.is_some(), "Non-ASCII badge color should safely fall back without panicking");
+
+    // 2. SEC: Deeply nested <a> inside HTML table must NEVER stack overflow
+    let deep_nested = format!(
+        "<table><tr><td>{}hello{}</td></tr></table>",
+        "<a href=\"https://example.com\">".repeat(250),
+        "</a>".repeat(250)
+    );
+    let converted_deep = convert_html_table_to_markdown(&deep_nested);
+    assert!(converted_deep.contains("hello"));
+
+    // 3. BUG: HTML table preserves <th> headers, handles <br> without '**', ignores data-src=
+    let html_tbl = r#"<table><tr><th>Name</th><th>Notes</th></tr><tr><td>Item 1</td><td>Line A<br>Line B <iframe data-src="x"></iframe></td></tr></table>"#;
+    let md_tbl = convert_html_table_to_markdown(html_tbl);
+    assert!(md_tbl.contains("| Name | Notes |"), "Must preserve <th> header row: {md_tbl}");
+    assert!(!md_tbl.contains("Video 1"), "Must not hardcode 'Video 1': {md_tbl}");
+    assert!(!md_tbl.contains("**"), "<br> must not be converted to '**': {md_tbl}");
+    assert!(!md_tbl.contains('*'), "<iframe> must not be converted to '*': {md_tbl}");
+
+    // 4. SEC: Double-percent-encoded UNC and drive-relative Windows paths are blocked
+    let base = Path::new(r"C:\Example\docs");
+    assert!(resolve_safe_local_path(base, "%255C%255Cattacker%255Cshare%255Ca.md").is_err());
+    assert!(resolve_safe_local_path(base, "file:///%255C%255Cattacker.com/share/a.md").is_err());
+    assert!(resolve_safe_local_path(base, "C:relative.md").is_err());
+
+    // 5. SEC: Mermaid edge-explosion DoS bomb rejected cleanly
+    let lhs = (0..60).map(|i| format!("A{i}")).collect::<Vec<_>>().join(" & ");
+    let rhs = (0..60).map(|i| format!("B{i}")).collect::<Vec<_>>().join(" & ");
+    let bomb = format!("graph TD\n{lhs} --> {rhs}\n");
+    assert!(native_mermaid::parser::parse(&bomb).is_err(), "3600-edge bomb must be rejected");
+
+    // 6. UX: Character-level text selection inside a single paragraph + Callout + Context Menu + About Default button
+    let md = "# Heading One\n\nQuickMD native selection test ภาษาไทยใช้งานได้จริง.\n\n> [!NOTE] Important Callout\n> Callout body text here.\n";
+    let processed = preprocess_markdown(md);
+
+    let shared_fonts = SharedFonts::new();
+    let math_ctx = shared_fonts.new_math_font_context();
+    let mermaid_ctx = shared_fonts.new_math_font_context();
+    let font_system = shared_fonts.into_font_system();
+
+    let mut engine = DocumentLayoutEngine::new(font_system);
+    let embed = RealEmbedMeasurer::new(math_ctx, mermaid_ctx, DiagramTheme::dark());
+    engine.set_embed_measurer(embed.as_measurer());
+
+    let vw = 1200u32;
+    let vh = 800u32;
+    let mut opts = ViewOptions::default();
+    opts.theme = ThemeMode::DarkNoir;
+    opts.width_mode = ReadingWidthMode::Normal;
+    engine.set_viewport(opts.target_content_width(vw as f32), vh as f32 - 80.0);
+    engine.load_markdown(&processed);
+
+    let mut painter = Painter::new();
+    let mut canvas = Pixmap::new(vw, vh).unwrap();
+    paint_document_with_options(
+        &mut painter,
+        &mut canvas.as_mut(),
+        &mut engine,
+        &embed,
+        vw,
+        vh,
+        None,
+        false,
+        &opts,
+    );
+
+    // Must have recorded selectable lines for heading, paragraph, and callout
+    assert!(painter.text_lines.len() >= 3, "Expected selectable lines, got {}", painter.text_lines.len());
+    let para_line = painter
+        .text_lines
+        .iter()
+        .find(|l| l.text.contains("QuickMD native"))
+        .expect("Must record paragraph line")
+        .clone();
+
+    // Hit-test two distinct characters inside the SAME single paragraph block!
+    let (b1, c1) = painter
+        .hit_test_text(para_line.x_left + 2.0, (para_line.y_top + para_line.y_bottom) * 0.5)
+        .expect("hit start");
+    let (b2, c2) = painter
+        .hit_test_text(para_line.x_left + 120.0, (para_line.y_top + para_line.y_bottom) * 0.5)
+        .expect("hit mid");
+    assert_eq!(b1, b2, "Both hits must be in the same paragraph block");
+    assert!(c2 > c1, "Horizontal drag inside a single block must advance char offset ({c1} -> {c2})");
+
+    let sel = TextSelection {
+        is_active: true,
+        start_block: b1,
+        start_char: c1,
+        end_block: b2,
+        end_char: c2,
+        selected_text: String::new(),
+    };
+    let extracted = painter.extract_selected_text(&sel, &engine.layout().blocks);
+    assert!(!extracted.is_empty() && extracted.len() < para_line.text.len(), "Expected partial substring, got '{extracted}'");
+
+    // Callout text extraction must NOT be empty
+    let all_sel = TextSelection {
+        is_active: true,
+        start_block: 0,
+        start_char: 0,
+        end_block: engine.layout().blocks.len() - 1,
+        end_char: usize::MAX,
+        selected_text: String::new(),
+    };
+    let all_txt = painter.extract_selected_text(&all_sel, &engine.layout().blocks);
+    assert!(all_txt.contains("Important Callout") && all_txt.contains("Callout body text"), "Callout must be extracted: {all_txt}");
+
+    // Context menu painting & hit-testing
+    opts.text_selection = Some(sel);
+    opts.context_menu.is_open = true;
+    opts.context_menu.x = 300.0;
+    opts.context_menu.y = 220.0;
+    opts.context_menu.items = vec![
+        ContextMenuItem { label: "Copy", shortcut: "Ctrl+C", action: ContextMenuAction::CopySelection, enabled: true },
+        ContextMenuItem { label: "Select All", shortcut: "Ctrl+A", action: ContextMenuAction::SelectAll, enabled: true },
+    ];
+    paint_document_with_options(&mut painter, &mut canvas.as_mut(), &mut engine, &embed, vw, vh, None, false, &opts);
+    assert_eq!(
+        painter.hit_test(350.0, 236.0, &opts, vh as f32),
+        HoverTarget::ContextMenuItem(0),
+        "Clicking Copy item in right-click context menu must hit ContextMenuItem(0)"
+    );
+
+    // About modal SetDefaultMdBtn must be hittable (not blocked by ModalClose-only filter)
+    opts.context_menu.close();
+    opts.about_open = true;
+    opts.modal_anim = 1.0;
+    paint_document_with_options(&mut painter, &mut canvas.as_mut(), &mut engine, &embed, vw, vh, None, false, &opts);
+    let default_btn_box = painter
+        .ui_boxes
+        .iter()
+        .find(|hb| hb.target == HoverTarget::SetDefaultMdBtn)
+        .expect("About modal must register SetDefaultMdBtn hitbox")
+        .clone();
+    let hit_btn = painter.hit_test(
+        default_btn_box.x + default_btn_box.w * 0.5,
+        default_btn_box.y + default_btn_box.h * 0.5,
+        &opts,
+        vh as f32,
+    );
+    assert_eq!(hit_btn, HoverTarget::SetDefaultMdBtn, "SetDefaultMdBtn must be clickable inside About modal");
+}

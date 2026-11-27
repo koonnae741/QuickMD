@@ -3,7 +3,7 @@
 //!
 //! This module has ZERO HTML/CSS/JS/Chromium dependencies. Pure Rust.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,14 +33,29 @@ struct CachedPixmap {
     clamped_for_max_width: f32,
 }
 
-/// Generic content-addressed pixmap cache used by both math and mermaid.
+/// Generic content-addressed pixmap cache with entry & byte-budget eviction (FIFO).
 struct PixmapCache {
     entries: HashMap<u64, CachedPixmap>,
+    order: VecDeque<u64>,
+    total_bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
 }
 
 impl PixmapCache {
+    #[cfg(test)]
     fn new() -> Self {
-        Self { entries: HashMap::new() }
+        Self::with_limits(64, 64 * 1024 * 1024)
+    }
+
+    fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            total_bytes: 0,
+            max_entries: max_entries.max(1),
+            max_bytes: max_bytes.max(1024 * 1024),
+        }
     }
 
     fn hash_key(content: &str) -> u64 {
@@ -48,6 +63,27 @@ impl PixmapCache {
         let mut hasher = DefaultHasher::new();
         content.hash(&mut hasher);
         hasher.finish()
+    }
+
+    fn insert_bounded(&mut self, key: u64, entry: CachedPixmap) {
+        let entry_bytes = entry.pixmap.data().len();
+        if let Some(old) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.pixmap.data().len());
+            self.order.retain(|&k| k != key);
+        }
+        while !self.order.is_empty()
+            && (self.entries.len() >= self.max_entries
+                || self.total_bytes.saturating_add(entry_bytes) > self.max_bytes)
+        {
+            if let Some(evict_key) = self.order.pop_front() {
+                if let Some(removed) = self.entries.remove(&evict_key) {
+                    self.total_bytes = self.total_bytes.saturating_sub(removed.pixmap.data().len());
+                }
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
+        self.order.push_back(key);
+        self.entries.insert(key, entry);
     }
 
     /// Returns cached size if valid for `max_width`, otherwise renders via
@@ -72,7 +108,7 @@ impl PixmapCache {
                 let nat_w = raw.width() as f32;
                 let clamped = clamp_pixmap_width(raw, max_width);
                 let (w, h) = (clamped.width() as f32, clamped.height() as f32);
-                self.entries.insert(
+                self.insert_bounded(
                     key,
                     CachedPixmap {
                         pixmap: clamped,
@@ -94,6 +130,8 @@ impl PixmapCache {
 
     fn clear(&mut self) {
         self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
     }
 }
 
@@ -134,6 +172,7 @@ struct EmbedMeasurerInner {
     mermaid_theme: DiagramTheme,
     math_cache: PixmapCache,
     mermaid_cache: PixmapCache,
+    lightbox_mermaid_cache: PixmapCache,
     image_cache: PixmapCache,
     badge_cache: HashMap<String, Pixmap>,
     base_dir: Option<PathBuf>,
@@ -151,9 +190,10 @@ impl RealEmbedMeasurer {
                 math_renderer: MathRenderer::new(math_font_ctx),
                 mermaid_renderer: MermaidRenderer::new(mermaid_font_ctx),
                 mermaid_theme,
-                math_cache: PixmapCache::new(),
-                mermaid_cache: PixmapCache::new(),
-                image_cache: PixmapCache::new(),
+                math_cache: PixmapCache::with_limits(64, 32 * 1024 * 1024),
+                mermaid_cache: PixmapCache::with_limits(32, 64 * 1024 * 1024),
+                lightbox_mermaid_cache: PixmapCache::with_limits(8, 64 * 1024 * 1024),
+                image_cache: PixmapCache::with_limits(32, 96 * 1024 * 1024),
                 badge_cache: HashMap::new(),
                 base_dir: None,
             })),
@@ -181,6 +221,9 @@ impl RealEmbedMeasurer {
             return Some(pm.clone());
         }
         if let Some(pm) = render_badge_pill(badge, font_system, swash) {
+            if inner.badge_cache.len() >= 256 {
+                inner.badge_cache.clear();
+            }
             inner.badge_cache.insert(badge.badge_url.clone(), pm.clone());
             Some(pm)
         } else {
@@ -210,16 +253,35 @@ impl RealEmbedMeasurer {
         inner.mermaid_cache.get(PixmapCache::hash_key(source)).cloned()
     }
 
+    /// Cached unscaled Mermaid rasterization for 144Hz Diagram Lightbox pan/zoom.
     pub fn render_unscaled_mermaid(&self, source: &str) -> Option<Pixmap> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let key = PixmapCache::hash_key(source);
+        if let Some(pm) = inner.lightbox_mermaid_cache.get(key) {
+            return Some(pm.clone());
+        }
         let theme = inner.mermaid_theme.clone();
-        inner.mermaid_renderer.render(source, &theme).ok()
+        let rendered = inner.mermaid_renderer.render(source, &theme).ok()?;
+        let w = rendered.width() as f32;
+        let h = rendered.height() as f32;
+        inner.lightbox_mermaid_cache.insert_bounded(
+            key,
+            CachedPixmap {
+                pixmap: rendered.clone(),
+                width: w,
+                height: h,
+                natural_width: w,
+                clamped_for_max_width: f32::MAX,
+            },
+        );
+        Some(rendered)
     }
 
     pub fn clear_all(&self) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.math_cache.clear();
         inner.mermaid_cache.clear();
+        inner.lightbox_mermaid_cache.clear();
         inner.image_cache.clear();
         inner.badge_cache.clear();
     }
@@ -429,12 +491,12 @@ pub fn blit_pixmap_to_softbuffer(
             let (mut r, mut g, mut b) = (src_px[0], src_px[1], src_px[2]);
             let a = src_px[3];
 
-            // Un-premultiply so colors aren't darkened against a black bg.
+            // Un-premultiply so colors aren't darkened against a black bg (clamped against overflow).
             if a > 0 && a < 255 {
                 let a32 = a as u32;
-                r = ((r as u32 * 255) / a32) as u8;
-                g = ((g as u32 * 255) / a32) as u8;
-                b = ((b as u32 * 255) / a32) as u8;
+                r = ((r as u32 * 255) / a32).min(255) as u8;
+                g = ((g as u32 * 255) / a32).min(255) as u8;
+                b = ((b as u32 * 255) / a32).min(255) as u8;
             }
 
             *dst_px = ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
@@ -649,22 +711,45 @@ pub fn resolve_safe_local_path(
         return Err("Blocked network UNC path");
     }
 
-    let decoded = percent_decode_path(after_scheme);
+    let mut decoded = after_scheme.to_string();
+    // Iteratively decode up to 3 passes so double-encoded UNC/device prefixes (%255C%255C) are caught
+    for _ in 0..3 {
+        let next = percent_decode_path(&decoded);
+        let t = next.trim();
+        if t.is_empty() || t.chars().any(|c| c.is_control()) {
+            return Err("Blocked control character in path");
+        }
+        let check_dec_unc = t.trim_start_matches('/');
+        if t.starts_with(r"\\")
+            || t.starts_with("//")
+            || check_dec_unc.starts_with(r"\\")
+            || check_dec_unc.starts_with("//")
+        {
+            return Err("Blocked encoded UNC or device path");
+        }
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
     let trimmed_dec = decoded.trim();
     if trimmed_dec.is_empty() || trimmed_dec.chars().any(|c| c.is_control()) {
         return Err("Blocked control character in path");
     }
-    let check_dec_unc = trimmed_dec.trim_start_matches('/');
-    if trimmed_dec.starts_with(r"\\")
-        || trimmed_dec.starts_with("//")
-        || check_dec_unc.starts_with(r"\\")
-        || check_dec_unc.starts_with("//")
-    {
-        return Err("Blocked encoded UNC or device path");
+
+    // Block Windows drive-relative paths like `C:foo.md` (drive colon not followed by slash/backslash)
+    let has_drive_colon = trimmed_dec.len() >= 2
+        && trimmed_dec.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed_dec.as_bytes()[1] == b':';
+    if has_drive_colon {
+        let third = trimmed_dec.as_bytes().get(2).copied();
+        if !matches!(third, Some(b'/') | Some(b'\\')) {
+            return Err("Blocked drive-relative Windows path");
+        }
     }
 
     let is_absolute = had_file_scheme
-        || (trimmed_dec.len() >= 2 && trimmed_dec.as_bytes().get(1) == Some(&b':'))
+        || has_drive_colon
         || trimmed_dec.starts_with('/')
         || trimmed_dec.starts_with('\\');
 
@@ -795,6 +880,7 @@ pub fn render_badge_pill(pill: &BadgeItem, font_system: &mut FontSystem, swash: 
     let measure = |txt: &str, fs: &mut FontSystem| -> f32 {
         let mut buf = cosmic_text::Buffer::new(fs, Metrics::new(font_size, font_size * 1.2));
         buf.set_text(fs, txt, Attrs::new().family(Family::Name("Segoe UI")).weight(Weight::SEMIBOLD), Shaping::Advanced);
+        buf.shape_until_scroll(fs, false);
         buf.layout_runs().map(|r| r.line_w).fold(0.0f32, f32::max)
     };
 
@@ -1144,27 +1230,55 @@ mod tests {
     }
 }
 
-/// Extracts attribute value from an HTML tag string (supports double or single quotes).
+/// Extracts attribute value from an HTML tag string (supports double or single quotes),
+/// enforcing attribute name boundary so `data-src=` never matches `src=`.
 fn extract_tag_attribute(tag: &str, attr: &str) -> Option<String> {
     let lower_tag = tag.to_ascii_lowercase();
-    let lower_attr = format!("{}=\"", attr.to_ascii_lowercase());
-    let lower_attr_single = format!("{}='", attr.to_ascii_lowercase());
-
-    if let Some(pos) = lower_tag.find(&lower_attr) {
-        let start = pos + lower_attr.len();
-        let end = tag[start..].find('"')? + start;
-        return Some(tag[start..end].to_string());
-    }
-    if let Some(pos) = lower_tag.find(&lower_attr_single) {
-        let start = pos + lower_attr_single.len();
-        let end = tag[start..].find('\'')? + start;
-        return Some(tag[start..end].to_string());
+    let lower_name = attr.to_ascii_lowercase();
+    for (quote, suffix) in [('"', format!("{lower_name}=\"")), ('\'', format!("{lower_name}='"))] {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower_tag[search_from..].find(&suffix) {
+            let pos = search_from + rel;
+            let boundary_ok = pos == 0
+                || matches!(
+                    lower_tag.as_bytes()[pos - 1],
+                    b' ' | b'\t' | b'\r' | b'\n' | b'<' | b'/'
+                );
+            if boundary_ok {
+                let start = pos + suffix.len();
+                let end = tag[start..].find(quote)? + start;
+                return Some(tag[start..end].to_string());
+            }
+            search_from = pos + 1;
+            if search_from >= lower_tag.len() {
+                break;
+            }
+        }
     }
     None
 }
 
+fn tag_matches(tag_lower: &str, name: &str) -> bool {
+    let Some(rest) = tag_lower.strip_prefix('<').and_then(|s| s.strip_prefix(name)) else {
+        return false;
+    };
+    matches!(
+        rest.as_bytes().first().copied(),
+        Some(b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/')
+    )
+}
+
 /// Formats a single HTML table cell (`<td>...</td>`) into rich Markdown inline content.
 fn format_html_cell_to_markdown(raw: &str) -> String {
+    format_html_cell_to_markdown_inner(raw, 0)
+}
+
+fn format_html_cell_to_markdown_inner(raw: &str, depth: usize) -> String {
+    const MAX_HTML_CELL_DEPTH: usize = 16;
+    if depth >= MAX_HTML_CELL_DEPTH {
+        return raw.replace('|', "\\|").split_whitespace().collect::<Vec<&str>>().join(" ");
+    }
+
     let mut out = String::with_capacity(raw.len() + 64);
     let mut cur = raw;
 
@@ -1186,7 +1300,7 @@ fn format_html_cell_to_markdown(raw: &str) -> String {
             let tag = &rem[..tag_end];
             let tag_lower = tag.to_ascii_lowercase();
 
-            if tag_lower.starts_with("<a ") {
+            if tag_matches(&tag_lower, "a") {
                 let href = extract_tag_attribute(tag, "href").unwrap_or_default();
                 let after_a = &rem[tag_end..];
                 let close_a = after_a.to_ascii_lowercase().find("</a>").unwrap_or(after_a.len());
@@ -1198,33 +1312,33 @@ fn format_html_cell_to_markdown(raw: &str) -> String {
                     let img_end = img_rem.find('>').map(|e| e + 1).unwrap_or(img_rem.len());
                     let img_tag = &img_rem[..img_end];
                     let alt = extract_tag_attribute(img_tag, "alt")
-                        .unwrap_or_else(|| "Video Preview".to_string());
+                        .unwrap_or_else(|| "Preview".to_string());
                     out.push_str(&format!("[▶ {}]({}) ", alt.trim(), href.trim()));
                     let next_start = (close_a + 4).min(after_a.len());
                     cur = &after_a[next_start..];
                     continue;
                 } else {
-                    let link_text = format_html_cell_to_markdown(inside_a);
+                    let link_text = format_html_cell_to_markdown_inner(inside_a, depth + 1);
                     let label = if link_text.trim().is_empty() { "Link" } else { link_text.trim() };
                     out.push_str(&format!("[{}]({})", label, href.trim()));
                     let next_start = (close_a + 4).min(after_a.len());
                     cur = &after_a[next_start..];
                     continue;
                 }
-            } else if tag_lower.starts_with("<img") {
+            } else if tag_matches(&tag_lower, "img") {
                 let alt = extract_tag_attribute(tag, "alt").unwrap_or_else(|| "Image".to_string());
                 let src = extract_tag_attribute(tag, "src").unwrap_or_default();
                 out.push_str(&format!("[🖼 {}]({}) ", alt.trim(), src.trim()));
-            } else if tag_lower.starts_with("<b") || tag_lower.starts_with("<strong") {
+            } else if tag_matches(&tag_lower, "br") {
+                out.push_str(" • ");
+            } else if tag_matches(&tag_lower, "b") || tag_matches(&tag_lower, "strong") {
                 out.push_str("**");
             } else if tag_lower == "</b>" || tag_lower == "</strong>" {
                 out.push_str("**");
-            } else if tag_lower.starts_with("<i") || tag_lower.starts_with("<em") || tag_lower.starts_with("<sub") {
+            } else if tag_matches(&tag_lower, "i") || tag_matches(&tag_lower, "em") || tag_matches(&tag_lower, "sub") {
                 out.push('*');
             } else if tag_lower == "</i>" || tag_lower == "</em>" || tag_lower == "</sub>" {
                 out.push('*');
-            } else if tag_lower.starts_with("<br") {
-                out.push_str(" <br> ");
             }
 
             cur = &rem[tag_end..];
@@ -1246,7 +1360,7 @@ fn format_html_cell_to_markdown(raw: &str) -> String {
 
 /// Converts a single HTML `<table>...</table>` block into a standard Markdown Table.
 pub fn convert_html_table_to_markdown(table_html: &str) -> String {
-    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut rows: Vec<(bool, Vec<String>)> = Vec::new();
     let mut max_cols = 0usize;
 
     let lower = table_html.to_ascii_lowercase();
@@ -1268,6 +1382,7 @@ pub fn convert_html_table_to_markdown(table_html: &str) -> String {
 
         let mut cell_start_idx = 0;
         let mut row_cells = Vec::new();
+        let mut row_has_th = false;
 
         while cell_start_idx < row_content.len() {
             let next_td = lower_row[cell_start_idx..].find("<td");
@@ -1281,6 +1396,9 @@ pub fn convert_html_table_to_markdown(table_html: &str) -> String {
                 (None, Some(th)) => (cell_start_idx + th, false),
                 (None, None) => break,
             };
+            if !is_td {
+                row_has_th = true;
+            }
 
             let open_tag_end = match lower_row[open_tag_start..].find('>') {
                 Some(g) => open_tag_start + g + 1,
@@ -1306,7 +1424,7 @@ pub fn convert_html_table_to_markdown(table_html: &str) -> String {
 
         if !row_cells.is_empty() {
             max_cols = max_cols.max(row_cells.len());
-            rows.push(row_cells);
+            rows.push((row_has_th, row_cells));
         }
 
         tr_start_idx = if tr_close < table_html.len() {
@@ -1320,10 +1438,22 @@ pub fn convert_html_table_to_markdown(table_html: &str) -> String {
         return table_html.to_string();
     }
 
+    let use_first_row_as_header = rows.first().map(|(has_th, _)| *has_th).unwrap_or(false);
     let mut out = String::new();
     out.push_str("\n\n| ");
-    for i in 0..max_cols {
-        out.push_str(&format!("Video {} | ", i + 1));
+    if use_first_row_as_header {
+        let mut hdr = rows.remove(0).1;
+        while hdr.len() < max_cols {
+            hdr.push(String::new());
+        }
+        for cell in hdr {
+            out.push_str(&cell);
+            out.push_str(" | ");
+        }
+    } else {
+        for i in 0..max_cols {
+            out.push_str(&format!("Column {} | ", i + 1));
+        }
     }
     out.push_str("\n| ");
     for _ in 0..max_cols {
@@ -1331,7 +1461,7 @@ pub fn convert_html_table_to_markdown(table_html: &str) -> String {
     }
     out.push('\n');
 
-    for mut r in rows {
+    for (_, mut r) in rows {
         while r.len() < max_cols {
             r.push(String::new());
         }
@@ -1353,7 +1483,11 @@ pub fn convert_all_html_tables(raw: &str) -> String {
     let mut cur = raw;
 
     while !cur.is_empty() {
-        if let Some(next_fence) = cur.find("```").or_else(|| cur.find("~~~")) {
+        let next_fence = match (cur.find("```"), cur.find("~~~")) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(next_fence) = next_fence {
             let next_table = cur.to_ascii_lowercase().find("<table");
             match (next_table, in_code_fence) {
                 (Some(t_idx), false) if t_idx < next_fence => {
@@ -1431,6 +1565,10 @@ pub fn preprocess_markdown(raw: &str) -> String {
         let mut i = 0;
         let chars: Vec<char> = line.chars().collect();
         let len = chars.len();
+        // Pre-scan rightmost `]]` so lines with many unclosed `[[` stay O(N)
+        let last_double_close = chars
+            .windows(2)
+            .rposition(|w| w[0] == ']' && w[1] == ']');
         while i < len {
             // Preserve inline backtick code spans verbatim (e.g. `[[docs/session_recap]]`)
             if chars[i] == '`' {
@@ -1467,10 +1605,14 @@ pub fn preprocess_markdown(raw: &str) -> String {
             }
 
             if i + 1 < len && chars[i] == '[' && chars[i + 1] == '[' {
-                if let Some(close_offset) = chars[i + 2..]
-                    .windows(2)
-                    .position(|w| w[0] == ']' && w[1] == ']')
-                {
+                let maybe_close = if last_double_close.is_some_and(|p| p >= i + 2) {
+                    chars[i + 2..]
+                        .windows(2)
+                        .position(|w| w[0] == ']' && w[1] == ']')
+                } else {
+                    None
+                };
+                if let Some(close_offset) = maybe_close {
                     let inside: String = chars[i + 2..i + 2 + close_offset].iter().collect();
                     if !inside.trim().is_empty() {
                         if let Some(pipe_pos) = inside.find('|') {

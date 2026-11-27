@@ -176,14 +176,24 @@ pub fn assign_layers(
                 }
             }
 
-            // Propagate forward through BFS within/beyond cluster
+            // Propagate forward through BFS within/beyond cluster (bounded against pathological graphs)
             if changed {
+                let max_layer = num_initial.saturating_add(64);
+                let max_steps = num_initial.saturating_mul(num_initial).clamp(256, 16_384);
+                let mut steps = 0usize;
                 let mut prop_q = std::collections::VecDeque::from(members.clone());
                 while let Some(curr) = prop_q.pop_front() {
+                    if steps >= max_steps {
+                        break;
+                    }
+                    steps += 1;
                     let curr_l = layers[curr];
+                    if curr_l >= max_layer {
+                        continue;
+                    }
                     for &next_node in &adj[curr] {
                         if layers[next_node] < curr_l + 1 {
-                            layers[next_node] = curr_l + 1;
+                            layers[next_node] = (curr_l + 1).min(max_layer);
                             prop_q.push_back(next_node);
                         }
                     }

@@ -1110,15 +1110,29 @@ mod tests {
 fn extract_attribute(html: &str, attr: &str) -> Option<String> {
     let lower_html = html.to_ascii_lowercase();
     let pat = format!("{}=", attr.to_ascii_lowercase());
-    let pos = lower_html.find(&pat)?;
+    let mut search_from = 0usize;
+    let pos = loop {
+        let rel = lower_html[search_from..].find(&pat)?;
+        let abs = search_from + rel;
+        let boundary_ok = abs == 0
+            || matches!(
+                lower_html.as_bytes()[abs - 1],
+                b' ' | b'\t' | b'\r' | b'\n' | b'<' | b'/'
+            );
+        if boundary_ok {
+            break abs;
+        }
+        search_from = abs + 1;
+        if search_from >= lower_html.len() {
+            return None;
+        }
+    };
     let rem = &html[pos + pat.len()..];
     let rem = rem.trim_start();
-    if rem.starts_with('"') {
-        let inside = &rem[1..];
+    if let Some(inside) = rem.strip_prefix('"') {
         let end = inside.find('"')?;
         Some(inside[..end].to_string())
-    } else if rem.starts_with('\'') {
-        let inside = &rem[1..];
+    } else if let Some(inside) = rem.strip_prefix('\'') {
         let end = inside.find('\'')?;
         Some(inside[..end].to_string())
     } else {

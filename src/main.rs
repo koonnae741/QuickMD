@@ -24,7 +24,8 @@ use native_render::native_mermaid::DiagramTheme;
 
 use quickmd_lib::bridge::{self, preprocess_markdown, DarkDiagramTheme, RealEmbedMeasurer, SharedFonts};
 use quickmd_lib::painter::{
-    self, HoverTarget, Painter, TextSelection, ViewOptions, CONTENT_TOP_PADDING, HEADER_HEIGHT, STATUS_BAR_HEIGHT,
+    self, ContextMenuAction, ContextMenuItem, HoverTarget, Painter, TextSelection, ViewOptions,
+    CONTENT_TOP_PADDING, HEADER_HEIGHT, STATUS_BAR_HEIGHT,
 };
 
 
@@ -94,6 +95,10 @@ struct AppState {
     selection_focus: Option<(usize, usize)>,
     is_mouse_selecting: bool,
     selected_text: String,
+    last_click_time: Instant,
+    last_click_pos: (f32, f32),
+    click_streak: u8,
+    pending_link_click: Option<(String, f32, f32)>,
     frame_pixmap: Option<Pixmap>,
 }
 
@@ -278,22 +283,48 @@ impl AppState {
     fn clear_selection(&mut self) {
         self.selection_anchor = None;
         self.selection_focus = None;
+        self.is_mouse_selecting = false;
         self.selected_text.clear();
         self.view_opts.text_selection = None;
+        self.view_opts.context_menu.close();
+    }
+
+    fn update_selection_from_anchors(&mut self) {
+        if let (Some((ab, ac)), Some((fb, fc))) = (self.selection_anchor, self.selection_focus) {
+            if ab == fb && ac == fc {
+                self.selected_text.clear();
+                self.view_opts.text_selection = None;
+                return;
+            }
+            let mut sel = TextSelection {
+                is_active: true,
+                start_block: ab,
+                start_char: ac,
+                end_block: fb,
+                end_char: fc,
+                selected_text: String::new(),
+            };
+            let extracted = self
+                .painter
+                .extract_selected_text(&sel, &self.engine.layout().blocks);
+            sel.selected_text = extracted.clone();
+            self.selected_text = extracted;
+            self.view_opts.text_selection = Some(sel);
+        }
     }
 
     fn select_all(&mut self) {
         let block_count = self.engine.layout().blocks.len();
         if block_count > 0 {
             self.selection_anchor = Some((0, 0));
-            self.selection_focus = Some((block_count - 1, 999999));
+            self.selection_focus = Some((block_count - 1, usize::MAX));
             self.selected_text = self.extract_text_range(0, block_count - 1);
             self.view_opts.text_selection = Some(TextSelection {
                 is_active: true,
                 start_block: 0,
                 start_char: 0,
                 end_block: block_count - 1,
-                end_char: 999999,
+                end_char: usize::MAX,
                 selected_text: self.selected_text.clone(),
             });
             self.show_toast("Selected All Text (Ctrl+C to copy)");
@@ -305,24 +336,7 @@ impl AppState {
         let blocks = &self.engine.layout().blocks;
         for i in start_b..=end_b.min(blocks.len().saturating_sub(1)) {
             if let Some(b) = blocks.get(i) {
-                let txt = match b {
-                    doc_layout::MarkdownBlock::Heading { text, .. } => text.clone(),
-                    doc_layout::MarkdownBlock::Paragraph(spans) => spans.iter().map(|s| s.text()).collect::<String>(),
-                    doc_layout::MarkdownBlock::Blockquote(spans) => spans.iter().map(|s| s.text()).collect::<String>(),
-                    doc_layout::MarkdownBlock::CodeBlock { code, .. } => code.clone(),
-                    doc_layout::MarkdownBlock::List { items, .. } => items.iter().map(|it| it.iter().map(|s| s.text()).collect::<String>()).collect::<Vec<_>>().join("\n"),
-                    doc_layout::MarkdownBlock::CheckList(items) => items.iter().map(|it| it.1.iter().map(|s| s.text()).collect::<String>()).collect::<Vec<_>>().join("\n"),
-                    doc_layout::MarkdownBlock::Table(t) => {
-                        let mut tsv = t.headers.iter().map(|h| h.spans.iter().map(|s| s.text()).collect::<String>()).collect::<Vec<_>>().join("\t");
-                        tsv.push('\n');
-                        for row in &t.rows {
-                            tsv.push_str(&row.iter().map(|c| c.spans.iter().map(|s| s.text()).collect::<String>()).collect::<Vec<_>>().join("\t"));
-                            tsv.push('\n');
-                        }
-                        tsv
-                    }
-                    _ => String::new(),
-                };
+                let txt = painter::extract_block_plain_text(b);
                 if !txt.is_empty() {
                     if !out.is_empty() {
                         out.push_str("\n\n");
@@ -332,6 +346,96 @@ impl AppState {
             }
         }
         out
+    }
+
+    fn open_context_menu(&mut self, mx: f32, my: f32, link_url: Option<String>) {
+        let has_selection = !self.selected_text.is_empty();
+        let has_blocks = !self.engine.layout().blocks.is_empty();
+        let has_raw = !self.raw_markdown.is_empty();
+
+        let mut items = Vec::with_capacity(5);
+        items.push(ContextMenuItem {
+            label: "Copy",
+            shortcut: "Ctrl+C",
+            action: ContextMenuAction::CopySelection,
+            enabled: has_selection,
+        });
+
+        if link_url.is_some() {
+            items.push(ContextMenuItem {
+                label: "Copy Link Address",
+                shortcut: "",
+                action: ContextMenuAction::CopyLink,
+                enabled: true,
+            });
+        }
+
+        if let Some(b_idx) = self.find_block_at_y(my) {
+            if matches!(
+                self.engine.layout().blocks.get(b_idx),
+                Some(MarkdownBlock::CodeBlock { .. })
+            ) {
+                items.push(ContextMenuItem {
+                    label: "Copy Code Block",
+                    shortcut: "",
+                    action: ContextMenuAction::CopyCodeBlock(b_idx),
+                    enabled: true,
+                });
+            }
+        }
+
+        items.push(ContextMenuItem {
+            label: "Select All",
+            shortcut: "Ctrl+A",
+            action: ContextMenuAction::SelectAll,
+            enabled: has_blocks,
+        });
+
+        items.push(ContextMenuItem {
+            label: "Copy Raw Markdown",
+            shortcut: "",
+            action: ContextMenuAction::CopyRawMarkdown,
+            enabled: has_raw,
+        });
+
+        self.view_opts.context_menu.is_open = true;
+        self.view_opts.context_menu.x = mx;
+        self.view_opts.context_menu.y = my;
+        self.view_opts.context_menu.items = items;
+        self.view_opts.context_menu.link_url = link_url;
+    }
+
+    fn execute_context_menu_action(&mut self, action: ContextMenuAction) {
+        let link_url = self.view_opts.context_menu.link_url.clone();
+        self.view_opts.context_menu.close();
+        match action {
+            ContextMenuAction::CopySelection => {
+                if !self.selected_text.is_empty() {
+                    let txt = self.selected_text.clone();
+                    self.copy_text_to_clipboard(&txt, "Copied Selected Text", None);
+                }
+            }
+            ContextMenuAction::SelectAll => {
+                self.select_all();
+            }
+            ContextMenuAction::CopyLink => {
+                if let Some(url) = link_url {
+                    self.copy_text_to_clipboard(&url, "Copied Link Address", None);
+                }
+            }
+            ContextMenuAction::CopyCodeBlock(b_idx) => {
+                if let Some(MarkdownBlock::CodeBlock { code, .. }) =
+                    self.engine.layout().blocks.get(b_idx).cloned()
+                {
+                    self.copy_text_to_clipboard(&code, "Copied Code Block to Clipboard", Some(b_idx));
+                }
+            }
+            ContextMenuAction::CopyRawMarkdown => {
+                if !self.raw_markdown.is_empty() {
+                    self.copy_raw_to_clipboard();
+                }
+            }
+        }
     }
 
     fn find_block_at_y(&self, screen_y: f32) -> Option<usize> {
@@ -613,6 +717,10 @@ fn main() {
         selection_focus: None,
         is_mouse_selecting: false,
         selected_text: String::new(),
+        last_click_time: now_init - Duration::from_secs(10),
+        last_click_pos: (-1000.0, -1000.0),
+        click_streak: 0,
+        pending_link_click: None,
         frame_pixmap: None,
     };
 
@@ -648,6 +756,7 @@ fn main() {
 
             WindowEvent::Resized(size) => {
                 if size.width > 0 && size.height > 0 {
+                    state.view_opts.context_menu.close();
                     if state.last_surface_size != (size.width, size.height) {
                         if let (Some(w), Some(h)) =
                             (NonZeroU32::new(size.width), NonZeroU32::new(size.height))
@@ -668,9 +777,19 @@ fn main() {
                         state.view_opts.default_md_state = latest;
                         window.request_redraw();
                     }
-                } else if state.view_opts.file_drag_hover {
-                    state.view_opts.file_drag_hover = false;
-                    window.request_redraw();
+                } else {
+                    let mut dirty = false;
+                    if state.view_opts.file_drag_hover {
+                        state.view_opts.file_drag_hover = false;
+                        dirty = true;
+                    }
+                    if state.view_opts.context_menu.is_open {
+                        state.view_opts.context_menu.close();
+                        dirty = true;
+                    }
+                    if dirty {
+                        window.request_redraw();
+                    }
                 }
             }
 
@@ -737,19 +856,19 @@ fn main() {
                 }
 
                 if state.is_mouse_selecting && !state.show_welcome {
-                    if let Some(b_idx) = state.find_block_at_y(pos.1) {
-                        state.selection_focus = Some((b_idx, 0));
-                        if let Some((start_b, _)) = state.selection_anchor {
-                            let (min_b, max_b) = if start_b <= b_idx { (start_b, b_idx) } else { (b_idx, start_b) };
-                            state.selected_text = state.extract_text_range(min_b, max_b);
-                            state.view_opts.text_selection = Some(TextSelection {
-                                is_active: true,
-                                start_block: min_b,
-                                start_char: 0,
-                                end_block: max_b,
-                                end_char: 999999,
-                                selected_text: state.selected_text.clone(),
-                            });
+                    if let Some((_, sx, sy)) = &state.pending_link_click {
+                        if (pos.0 - *sx).hypot(pos.1 - *sy) >= 5.0 {
+                            state.pending_link_click = None;
+                        }
+                    }
+                    let focus_pos = state
+                        .painter
+                        .hit_test_text(pos.0, pos.1)
+                        .or_else(|| state.find_block_at_y(pos.1).map(|b| (b, 0)));
+                    if let Some(fpos) = focus_pos {
+                        if state.selection_focus != Some(fpos) {
+                            state.selection_focus = Some(fpos);
+                            state.update_selection_from_anchors();
                             window.request_redraw();
                         }
                     }
@@ -760,23 +879,32 @@ fn main() {
                     window.request_redraw();
                 } else {
                     let new_hover = state.painter.hit_test(pos.0, pos.1, &state.view_opts, vh);
-                    if new_hover != state.view_opts.hover {
-                        state.view_opts.hover = new_hover;
-                        window.set_cursor_icon(if state.view_opts.diagram_lightbox.is_open {
-                            if state.view_opts.diagram_lightbox.is_dragging {
-                                CursorIcon::Grabbing
-                            } else if state.view_opts.hover.uses_hand_cursor() {
-                                CursorIcon::Hand
-                            } else {
-                                CursorIcon::Grab
-                            }
-                        } else if state.view_opts.hover == HoverTarget::SearchInput {
-                            CursorIcon::Text
-                        } else if state.view_opts.hover.uses_hand_cursor() {
+                    let over_doc_text = new_hover == HoverTarget::None
+                        && !state.show_welcome
+                        && !state.view_opts.stats_open
+                        && !state.view_opts.about_open
+                        && !state.view_opts.diagram_lightbox.is_open
+                        && !state.view_opts.context_menu.is_open
+                        && state.painter.is_over_text(pos.0, pos.1);
+
+                    window.set_cursor_icon(if state.view_opts.diagram_lightbox.is_open {
+                        if state.view_opts.diagram_lightbox.is_dragging {
+                            CursorIcon::Grabbing
+                        } else if new_hover.uses_hand_cursor() {
                             CursorIcon::Hand
                         } else {
-                            CursorIcon::Default
-                        });
+                            CursorIcon::Grab
+                        }
+                    } else if new_hover == HoverTarget::SearchInput || over_doc_text {
+                        CursorIcon::Text
+                    } else if new_hover.uses_hand_cursor() {
+                        CursorIcon::Hand
+                    } else {
+                        CursorIcon::Default
+                    });
+
+                    if new_hover != state.view_opts.hover {
+                        state.view_opts.hover = new_hover;
                         window.request_redraw();
                     } else if !state.show_welcome || state.view_opts.hover.tooltip().is_some() {
                         // Redraw so floating tooltip tracks cursor & table row / heading '#' hover responds immediately
@@ -812,9 +940,36 @@ fn main() {
                                     window.request_redraw();
                                 }
                             }
+                            if let Some((url, sx, sy)) = state.pending_link_click.take() {
+                                let (mx, my) = state.cursor_pos;
+                                if (mx - sx).hypot(my - sy) < 5.0 {
+                                    handle_link_click(&mut state, &window, &url, vw, vh);
+                                }
+                            }
                         } else if btn_state == ElementState::Pressed {
                             let (mx, my) = state.cursor_pos;
                             let hit = state.painter.hit_test(mx, my, &state.view_opts, vh);
+
+                            // Active Context Menu intercepts left click cleanly
+                            if state.view_opts.context_menu.is_open {
+                                match hit {
+                                    HoverTarget::ContextMenuItem(idx) => {
+                                        if let Some(item) = state.view_opts.context_menu.items.get(idx).cloned() {
+                                            if item.enabled {
+                                                state.execute_context_menu_action(item.action);
+                                            }
+                                        }
+                                        window.request_redraw();
+                                    }
+                                    HoverTarget::ContextMenuBg => {}
+                                    _ => {
+                                        state.view_opts.context_menu.close();
+                                        window.request_redraw();
+                                    }
+                                }
+                                return;
+                            }
+
                             if state.view_opts.diagram_lightbox.is_open {
                                 if hit == HoverTarget::DiagramCanvas {
                                     state.view_opts.diagram_lightbox.is_dragging = true;
@@ -826,25 +981,106 @@ fn main() {
                                     return;
                                 }
                             }
-                            if hit == HoverTarget::None && my > HEADER_HEIGHT && my < vh - STATUS_BAR_HEIGHT && !state.show_welcome && !state.view_opts.diagram_lightbox.is_open {
-                                if let Some(b_idx) = state.find_block_at_y(my) {
-                                    state.selection_anchor = Some((b_idx, 0));
-                                    state.selection_focus = Some((b_idx, 0));
+
+                            let search_shift = 44.0 * state.view_opts.effective_search_anim();
+                            let in_doc_viewport = my > HEADER_HEIGHT + search_shift
+                                && my < vh - STATUS_BAR_HEIGHT
+                                && !state.show_welcome
+                                && !state.view_opts.stats_open
+                                && !state.view_opts.about_open
+                                && !state.view_opts.diagram_lightbox.is_open;
+
+                            let link_url_if_any = match &hit {
+                                HoverTarget::DocLink(u) => Some(u.clone()),
+                                _ => None,
+                            };
+
+                            if in_doc_viewport && (hit == HoverTarget::None || link_url_if_any.is_some()) {
+                                let now = Instant::now();
+                                let close_in_time = now.duration_since(state.last_click_time) <= Duration::from_millis(420);
+                                let close_in_space = (mx - state.last_click_pos.0).hypot(my - state.last_click_pos.1) <= 6.0;
+                                if close_in_time && close_in_space {
+                                    state.click_streak = (state.click_streak + 1).min(3);
+                                } else {
+                                    state.click_streak = 1;
+                                }
+                                state.last_click_time = now;
+                                state.last_click_pos = (mx, my);
+
+                                if state.click_streak == 2 {
+                                    state.pending_link_click = None;
+                                    state.is_mouse_selecting = false;
+                                    if let Some((b, s, e)) = state.painter.word_bounds_at(mx, my) {
+                                        state.selection_anchor = Some((b, s));
+                                        state.selection_focus = Some((b, e));
+                                        state.update_selection_from_anchors();
+                                        window.request_redraw();
+                                        return;
+                                    }
+                                } else if state.click_streak >= 3 {
+                                    state.pending_link_click = None;
+                                    state.is_mouse_selecting = false;
+                                    if let Some((b, s, e)) = state.painter.block_bounds_at(mx, my) {
+                                        state.selection_anchor = Some((b, s));
+                                        state.selection_focus = Some((b, e));
+                                        state.update_selection_from_anchors();
+                                        window.request_redraw();
+                                        return;
+                                    }
+                                }
+
+                                let anchor_pos = state
+                                    .painter
+                                    .hit_test_text(mx, my)
+                                    .or_else(|| state.find_block_at_y(my).map(|b| (b, 0)));
+                                if let Some(apos) = anchor_pos {
+                                    state.selection_anchor = Some(apos);
+                                    state.selection_focus = Some(apos);
                                     state.is_mouse_selecting = true;
                                     state.selected_text.clear();
                                     state.view_opts.text_selection = None;
+                                    if let Some(url) = link_url_if_any {
+                                        state.pending_link_click = Some((url, mx, my));
+                                        window.request_redraw();
+                                        return;
+                                    }
+                                    window.request_redraw();
+                                } else if link_url_if_any.is_none() {
+                                    state.clear_selection();
                                     window.request_redraw();
                                 }
                             }
                             handle_mouse_click(&mut state, &window);
                         }
                     }
+                    MouseButton::Right if btn_state == ElementState::Pressed => {
+                        let (mx, my) = state.cursor_pos;
+                        if !state.show_welcome
+                            && !state.view_opts.stats_open
+                            && !state.view_opts.about_open
+                            && !state.view_opts.diagram_lightbox.is_open
+                            && my > HEADER_HEIGHT
+                            && my < vh - STATUS_BAR_HEIGHT
+                        {
+                            // Temporarily clear open context menu so hit_test inspects underlying doc link
+                            state.view_opts.context_menu.close();
+                            let under = state.painter.hit_test(mx, my, &state.view_opts, vh);
+                            let link_url = match under {
+                                HoverTarget::DocLink(u) => Some(u),
+                                _ => None,
+                            };
+                            state.open_context_menu(mx, my, link_url);
+                            window.request_redraw();
+                        }
+                    }
                     MouseButton::Other(1) if btn_state == ElementState::Pressed => {
+                        state.view_opts.context_menu.close();
                         state.go_back(vw, vh);
                         window.set_title(&state.current_title());
                         window.request_redraw();
                     }
                     MouseButton::Other(2) if btn_state == ElementState::Pressed => {
+                        state.view_opts.context_menu.close();
                         state.go_forward(vw, vh);
                         window.set_title(&state.current_title());
                         window.request_redraw();
@@ -854,6 +1090,9 @@ fn main() {
             }
 
             WindowEvent::MouseWheel { delta, .. } => {
+                if state.view_opts.context_menu.is_open {
+                    state.view_opts.context_menu.close();
+                }
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y * 48.0,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32,
@@ -1106,9 +1345,16 @@ fn main() {
 
             if mx >= 0.0 && my >= 0.0 && !state.view_opts.scrollbar_dragging {
                 let refreshed = state.painter.hit_test(mx, my, &state.view_opts, vh);
+                let over_doc_text = refreshed == HoverTarget::None
+                    && !state.show_welcome
+                    && !state.view_opts.stats_open
+                    && !state.view_opts.about_open
+                    && !state.view_opts.diagram_lightbox.is_open
+                    && !state.view_opts.context_menu.is_open
+                    && state.painter.is_over_text(mx, my);
                 if refreshed != state.view_opts.hover {
                     state.view_opts.hover = refreshed;
-                    window.set_cursor_icon(if state.view_opts.hover == HoverTarget::SearchInput {
+                    window.set_cursor_icon(if state.view_opts.hover == HoverTarget::SearchInput || over_doc_text {
                         CursorIcon::Text
                     } else if state.view_opts.hover.uses_hand_cursor() {
                         CursorIcon::Hand
@@ -1586,8 +1832,10 @@ fn handle_link_click(
         return;
     }
 
-    // 2. External http(s) URL — launched via rundll32 FileProtocolHandler (zero cmd.exe shell injection)
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    // 2. External http(s) URL (case-insensitive) — launched via rundll32 FileProtocolHandler (zero cmd.exe shell injection)
+    let is_http = (trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("http://"))
+        || (trimmed.len() >= 8 && trimmed[..8].eq_ignore_ascii_case("https://"));
+    if is_http {
         let unsafe_char = trimmed
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ','));
@@ -1747,6 +1995,11 @@ fn handle_key(
     }
 
     if key_code == KeyCode::Escape {
+        if state.view_opts.context_menu.is_open {
+            state.view_opts.context_menu.close();
+            window.request_redraw();
+            return;
+        }
         if state.view_opts.stats_open || state.view_opts.about_open {
             state.view_opts.stats_open = false;
             state.view_opts.about_open = false;
@@ -1760,6 +2013,11 @@ fn handle_key(
             window.request_redraw();
             return;
         }
+        if !state.selected_text.is_empty() {
+            state.clear_selection();
+            window.request_redraw();
+            return;
+        }
     }
 
     // Active Search Bar typing & clipboard integration
@@ -1769,10 +2027,11 @@ fn handle_key(
                 KeyCode::KeyV => {
                     if let Ok(mut cb) = arboard::Clipboard::new() {
                         if let Ok(text) = cb.get_text() {
+                            let remaining = 120usize.saturating_sub(state.view_opts.search_query.chars().count());
                             let clean: String = text
                                 .chars()
                                 .filter(|c| !c.is_control() || *c == ' ')
-                                .take(120)
+                                .take(remaining)
                                 .collect();
                             if !clean.is_empty() {
                                 state.view_opts.search_query.push_str(&clean);
@@ -1786,7 +2045,13 @@ fn handle_key(
                     }
                 }
                 KeyCode::KeyC => {
-                    if !state.view_opts.search_query.is_empty() {
+                    // Prioritize copying active document text selection over copying search query
+                    if !state.selected_text.trim().is_empty() {
+                        let sel = state.selected_text.clone();
+                        state.copy_text_to_clipboard(&sel, "Copied Selected Text", None);
+                        window.request_redraw();
+                        return;
+                    } else if !state.view_opts.search_query.is_empty() {
                         let query = state.view_opts.search_query.clone();
                         state.copy_text_to_clipboard(
                             &query,
@@ -1796,14 +2061,6 @@ fn handle_key(
                         window.request_redraw();
                         return;
                     }
-                }
-                KeyCode::KeyA => {
-                    state.view_opts.search_query.clear();
-                    state.view_opts.anim_clock = 0.0;
-                    state.next_caret_blink = Instant::now() + Duration::from_millis(500);
-                    state.update_search();
-                    window.request_redraw();
-                    return;
                 }
                 KeyCode::Backspace => {
                     let trimmed = state.view_opts.search_query.trim_end();
@@ -1845,7 +2102,9 @@ fn handle_key(
                 }
                 _ => {
                     if let Key::Character(ch) = logical_key {
-                        if !ch.chars().any(|c| c.is_control()) {
+                        if !ch.chars().any(|c| c.is_control())
+                            && state.view_opts.search_query.chars().count() < 120
+                        {
                             state.view_opts.search_query.push_str(ch);
                             state.view_opts.anim_clock = 0.0;
                             state.next_caret_blink = Instant::now() + Duration::from_millis(500);
@@ -1911,11 +2170,15 @@ fn handle_key(
             window.request_redraw();
         }
         KeyCode::KeyW if ctrl => {
-            if state.view_opts.stats_open || state.view_opts.about_open {
+            if state.view_opts.context_menu.is_open {
+                state.view_opts.context_menu.close();
+            } else if state.view_opts.stats_open || state.view_opts.about_open {
                 state.view_opts.stats_open = false;
                 state.view_opts.about_open = false;
             } else if state.view_opts.search_open {
                 state.view_opts.search_open = false;
+                state.view_opts.search_active_block = None;
+                state.sync_viewport(vw, vh);
             } else if !state.show_welcome {
                 state.show_welcome = true;
                 state.current_path = None;
@@ -1994,8 +2257,13 @@ fn handle_key(
             }
         }
         KeyCode::F1 => {
-            state.view_opts.about_open = !state.view_opts.about_open;
-            state.view_opts.stats_open = false;
+            if state.view_opts.about_open {
+                state.view_opts.about_open = false;
+            } else {
+                state.view_opts.default_md_state = windows_assoc::check_default_status();
+                state.view_opts.trigger_modal_open(true);
+            }
+            window.set_title(&state.current_title());
             window.request_redraw();
         }
         KeyCode::PageUp => {

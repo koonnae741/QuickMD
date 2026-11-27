@@ -207,6 +207,8 @@ pub enum HoverTarget {
     DiagramClose,
     DiagramLightboxBackdrop,
     SetDefaultMdBtn,
+    ContextMenuBg,
+    ContextMenuItem(usize),
 }
 
 impl HoverTarget {
@@ -222,6 +224,7 @@ impl HoverTarget {
                 | Self::SearchInput
                 | Self::DiagramCanvas
                 | Self::DiagramLightboxBackdrop
+                | Self::ContextMenuBg
         )
     }
 
@@ -495,6 +498,7 @@ pub struct ViewOptions {
     pub cached_headings: Vec<HeadingItem>,
     pub outline_scroll_y: f32,
     pub diagram_lightbox: DiagramLightboxState,
+    pub context_menu: ContextMenuState,
     pub default_md_state: DefaultAssociationState,
     pub default_md_btn_hover: f32,
 }
@@ -609,6 +613,72 @@ pub struct TextSelection {
     pub selected_text: String,
 }
 
+impl TextSelection {
+    /// Returns `(start_block, start_char, end_block, end_char)` normalized in document order.
+    #[inline]
+    pub fn normalized(&self) -> (usize, usize, usize, usize) {
+        if self.start_block < self.end_block
+            || (self.start_block == self.end_block && self.start_char <= self.end_char)
+        {
+            (self.start_block, self.start_char, self.end_block, self.end_char)
+        } else {
+            (self.end_block, self.end_char, self.start_block, self.start_char)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextMenuAction {
+    CopySelection,
+    SelectAll,
+    CopyLink,
+    CopyCodeBlock(usize),
+    CopyRawMarkdown,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContextMenuItem {
+    pub label: &'static str,
+    pub shortcut: &'static str,
+    pub action: ContextMenuAction,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ContextMenuState {
+    pub is_open: bool,
+    pub x: f32,
+    pub y: f32,
+    pub items: Vec<ContextMenuItem>,
+    pub link_url: Option<String>,
+}
+
+impl ContextMenuState {
+    pub fn close(&mut self) {
+        self.is_open = false;
+        self.items.clear();
+        self.link_url = None;
+    }
+}
+
+/// A single painted visual text line recorded during `paint_document_with_options`
+/// for pixel-exact character-level selection hit-testing, word selection, and WYSIWYG copy.
+#[derive(Debug, Clone)]
+pub struct SelectableLine {
+    pub block_idx: usize,
+    pub y_top: f32,
+    pub y_bottom: f32,
+    pub x_left: f32,
+    pub x_right: f32,
+    pub char_start: usize,
+    pub char_end: usize,
+    pub text: String,
+    /// Per-character horizontal bounds `(x0, x1)` in viewport pixels (len == `text.chars().count()`).
+    pub char_boxes: Vec<(f32, f32)>,
+    /// Separator inserted before this line when copying multi-line selections within the same block.
+    pub sep_before: &'static str,
+}
+
 impl Default for ViewOptions {
     fn default() -> Self {
         Self {
@@ -672,6 +742,7 @@ impl Default for ViewOptions {
             cached_headings: Vec::new(),
             outline_scroll_y: 0.0,
             diagram_lightbox: DiagramLightboxState::default(),
+            context_menu: ContextMenuState::default(),
             default_md_state: DefaultAssociationState::NotRegistered,
             default_md_btn_hover: 0.0,
         }
@@ -1049,12 +1120,18 @@ pub struct Painter {
     scratch_buffers: Vec<Buffer>,
     pub link_boxes: Vec<LinkHitBox>,
     pub ui_boxes: Vec<UiHitBox>,
+    pub text_lines: Vec<SelectableLine>,
     pub modal_card_rect: Option<(f32, f32, f32, f32)>,
     pub hovered_table_under_cursor: Option<usize>,
     frame_hovered_link: Option<String>,
     frame_active_search: Option<(usize, usize)>,
+    frame_selection: Option<(usize, usize, usize, usize)>,
+    frame_selection_color: Color,
     current_block_idx: usize,
     block_match_counter: usize,
+    block_char_cursor: usize,
+    block_has_emitted_line: bool,
+    pending_line_sep: &'static str,
     pub logo_hero: Option<Pixmap>,
     pub logo_header: Option<Pixmap>,
     pub icon_file_up: Option<Pixmap>,
@@ -1079,12 +1156,18 @@ impl Painter {
             scratch_buffers: Vec::with_capacity(2),
             link_boxes: Vec::new(),
             ui_boxes: Vec::new(),
+            text_lines: Vec::new(),
             modal_card_rect: None,
             hovered_table_under_cursor: None,
             frame_hovered_link: None,
             frame_active_search: None,
+            frame_selection: None,
+            frame_selection_color: Color::from_rgba8(56, 139, 253, 85),
             current_block_idx: 0,
             block_match_counter: 0,
+            block_char_cursor: 0,
+            block_has_emitted_line: false,
+            pending_line_sep: "",
             logo_hero: load_png_pixmap(include_bytes!("../assets/icons/logo_hero_76.png")),
             logo_header: load_png_pixmap(include_bytes!("../assets/icons/logo_header_22.png")),
             icon_file_up: load_png_pixmap(include_bytes!("../assets/icons/lucide/file_up_48.png")),
@@ -1147,6 +1230,18 @@ impl Painter {
             return HoverTarget::DiagramCanvas;
         }
 
+        // 0.5. Context Menu shields all background clicks/hovers while open
+        if opts.context_menu.is_open {
+            for hb in self.ui_boxes.iter().rev() {
+                if matches!(hb.target, HoverTarget::ContextMenuItem(_) | HoverTarget::ContextMenuBg)
+                    && hb.contains(mx, my)
+                {
+                    return hb.target.clone();
+                }
+            }
+            return HoverTarget::None;
+        }
+
         // 1. Header controls are always topmost (y <= HEADER_HEIGHT)
         if my <= HEADER_HEIGHT {
             for hb in self.ui_boxes.iter().rev() {
@@ -1159,11 +1254,13 @@ impl Painter {
             return HoverTarget::None;
         }
 
-        // 2. When a modal is open, block background targets and only allow ModalClose
+        // 2. When a modal is open, block background targets and allow interactive modal buttons
         if opts.stats_open || opts.about_open {
             for hb in self.ui_boxes.iter().rev() {
-                if hb.target == HoverTarget::ModalClose && hb.contains(mx, my) {
-                    return HoverTarget::ModalClose;
+                if matches!(hb.target, HoverTarget::ModalClose | HoverTarget::SetDefaultMdBtn)
+                    && hb.contains(mx, my)
+                {
+                    return hb.target.clone();
                 }
             }
             return HoverTarget::None;
@@ -1187,6 +1284,214 @@ impl Painter {
         }
 
         HoverTarget::None
+    }
+
+    /// Returns `true` when `(mx, my)` hovers directly over a painted document text line.
+    pub fn is_over_text(&self, mx: f32, my: f32) -> bool {
+        self.text_lines.iter().any(|l| {
+            my >= l.y_top && my <= l.y_bottom && mx >= l.x_left - 4.0 && mx <= l.x_right + 4.0
+        })
+    }
+
+    /// Maps screen coordinates `(mx, my)` to the exact `(block_idx, char_offset)` caret position.
+    pub fn hit_test_text(&self, mx: f32, my: f32) -> Option<(usize, usize)> {
+        if self.text_lines.is_empty() {
+            return None;
+        }
+
+        // Prefer lines whose vertical band contains `my` (important for side-by-side table cells)
+        let mut best_idx: Option<usize> = None;
+        let mut best_vdist = f32::MAX;
+        let mut best_hdist = f32::MAX;
+
+        for (i, line) in self.text_lines.iter().enumerate() {
+            let vdist = if my < line.y_top {
+                line.y_top - my
+            } else if my > line.y_bottom {
+                my - line.y_bottom
+            } else {
+                0.0
+            };
+            let hdist = if mx < line.x_left {
+                line.x_left - mx
+            } else if mx > line.x_right {
+                mx - line.x_right
+            } else {
+                0.0
+            };
+            if vdist < best_vdist - 0.5 || ((vdist - best_vdist).abs() <= 0.5 && hdist < best_hdist) {
+                best_vdist = vdist;
+                best_hdist = hdist;
+                best_idx = Some(i);
+            }
+        }
+
+        let line = &self.text_lines[best_idx?];
+        if mx <= line.x_left || line.char_boxes.is_empty() {
+            return Some((line.block_idx, line.char_start));
+        }
+        if mx >= line.x_right {
+            return Some((line.block_idx, line.char_end));
+        }
+        for (rel, &(x0, x1)) in line.char_boxes.iter().enumerate() {
+            if mx <= (x0 + x1) * 0.5 {
+                return Some((line.block_idx, line.char_start + rel));
+            }
+        }
+        Some((line.block_idx, line.char_end))
+    }
+
+    /// Double-click word selection bounds `(block_idx, start_char, end_char)` under `(mx, my)`.
+    pub fn word_bounds_at(&self, mx: f32, my: f32) -> Option<(usize, usize, usize)> {
+        let (b_idx, c_pos) = self.hit_test_text(mx, my)?;
+        let line = self
+            .text_lines
+            .iter()
+            .find(|l| l.block_idx == b_idx && c_pos >= l.char_start && c_pos <= l.char_end)?;
+        let chars: Vec<char> = line.text.chars().collect();
+        if chars.is_empty() {
+            return None;
+        }
+        let idx = c_pos.saturating_sub(line.char_start).min(chars.len() - 1);
+        let is_word = |c: char| c.is_alphanumeric() || c == '_' || ('\u{0E00}'..='\u{0E7F}').contains(&c);
+        let target_is_word = is_word(chars[idx]);
+        let mut s = idx;
+        while s > 0 && is_word(chars[s - 1]) == target_is_word {
+            s -= 1;
+        }
+        let mut e = idx + 1;
+        while e < chars.len() && is_word(chars[e]) == target_is_word {
+            e += 1;
+        }
+        Some((b_idx, line.char_start + s, line.char_start + e))
+    }
+
+    /// Triple-click block/line selection bounds `(block_idx, start_char, end_char)` under `(mx, my)`.
+    pub fn block_bounds_at(&self, mx: f32, my: f32) -> Option<(usize, usize, usize)> {
+        let (b_idx, _) = self.hit_test_text(mx, my)?;
+        let mut min_c = usize::MAX;
+        let mut max_c = 0usize;
+        for line in self.text_lines.iter().filter(|l| l.block_idx == b_idx) {
+            min_c = min_c.min(line.char_start);
+            max_c = max_c.max(line.char_end);
+        }
+        if min_c < max_c {
+            Some((b_idx, min_c, max_c))
+        } else {
+            None
+        }
+    }
+
+    /// Extracts exact selected plain text across single-block character ranges or multi-block spans.
+    pub fn extract_selected_text(&self, sel: &TextSelection, blocks: &[MarkdownBlock]) -> String {
+        let (sb, sc, eb, ec) = sel.normalized();
+        if sb == eb && sc == ec {
+            return String::new();
+        }
+        let mut out = String::new();
+        let last_b = eb.min(blocks.len().saturating_sub(1));
+        for b_idx in sb..=last_b {
+            let want_start = if b_idx == sb { sc } else { 0 };
+            let want_end = if b_idx == eb { ec } else { usize::MAX };
+            let partial = want_start > 0 || want_end < usize::MAX;
+
+            let mut block_txt = String::new();
+            let mut matched_from_lines = false;
+            if partial {
+                let mut first_hit = true;
+                for line in self.text_lines.iter().filter(|l| l.block_idx == b_idx) {
+                    if line.char_end <= want_start || line.char_start >= want_end {
+                        continue;
+                    }
+                    matched_from_lines = true;
+                    let rel_s = want_start.saturating_sub(line.char_start);
+                    let rel_e = want_end.saturating_sub(line.char_start);
+                    if !first_hit && !line.sep_before.is_empty() {
+                        block_txt.push_str(line.sep_before);
+                    }
+                    for (ci, ch) in line.text.chars().enumerate() {
+                        if ci >= rel_s && ci < rel_e {
+                            block_txt.push(ch);
+                        }
+                    }
+                    first_hit = false;
+                }
+            }
+
+            if !matched_from_lines {
+                if let Some(block) = blocks.get(b_idx) {
+                    let full = extract_block_plain_text(block);
+                    if partial {
+                        let sliced: String = full
+                            .chars()
+                            .enumerate()
+                            .filter(|&(ci, _)| ci >= want_start && ci < want_end)
+                            .map(|(_, ch)| ch)
+                            .collect();
+                        block_txt = sliced;
+                    } else {
+                        block_txt = full;
+                    }
+                }
+            }
+
+            if !block_txt.is_empty() {
+                if !out.is_empty() {
+                    out.push_str("\n\n");
+                }
+                out.push_str(&block_txt);
+            }
+        }
+        out
+    }
+}
+
+/// Extracts readable plain text from any `MarkdownBlock` (including Callouts & Tables).
+pub fn extract_block_plain_text(block: &MarkdownBlock) -> String {
+    match block {
+        MarkdownBlock::Heading { text, .. } => text.clone(),
+        MarkdownBlock::Paragraph(spans) | MarkdownBlock::Blockquote(spans) => {
+            spans.iter().map(|s| s.text()).collect::<String>()
+        }
+        MarkdownBlock::Callout { kind, title, content } => {
+            let hdr = if title.is_empty() { kind.label() } else { title.as_str() };
+            let body: String = content.iter().map(|s| s.text()).collect();
+            if body.is_empty() {
+                hdr.to_string()
+            } else {
+                format!("{hdr}\n{body}")
+            }
+        }
+        MarkdownBlock::CodeBlock { code, .. } => code.clone(),
+        MarkdownBlock::List { items, .. } => items
+            .iter()
+            .map(|it| it.iter().map(|s| s.text()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        MarkdownBlock::CheckList(items) => items
+            .iter()
+            .map(|it| it.1.iter().map(|s| s.text()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        MarkdownBlock::Table(t) => {
+            let mut tsv = t
+                .headers
+                .iter()
+                .map(|h| h.spans.iter().map(|s| s.text()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\t");
+            for row in &t.rows {
+                tsv.push('\n');
+                tsv.push_str(
+                    &row.iter()
+                        .map(|c| c.spans.iter().map(|s| s.text()).collect::<String>())
+                        .collect::<Vec<_>>()
+                        .join("\t"),
+                );
+            }
+            tsv
+        }
+        _ => String::new(),
     }
 }
 
@@ -1239,9 +1544,10 @@ pub fn paint_document_with_options(
     let vh = viewport_height as f32;
     let pal = opts.effective_palette();
 
-    // 0. Reset per-frame hitboxes and transient link/search trackers
+    // 0. Reset per-frame hitboxes and transient link/search/selection trackers
     painter.link_boxes.clear();
     painter.ui_boxes.clear();
+    painter.text_lines.clear();
     painter.modal_card_rect = None;
     painter.hovered_table_under_cursor = None;
     painter.frame_hovered_link = match &opts.hover {
@@ -1249,6 +1555,22 @@ pub fn paint_document_with_options(
         _ => None,
     };
     painter.frame_active_search = opts.search_active_block;
+    painter.frame_selection = opts.text_selection.as_ref().and_then(|sel| {
+        if sel.is_active {
+            let norm = sel.normalized();
+            if norm.0 != norm.2 || norm.1 != norm.3 {
+                Some(norm)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    });
+    painter.frame_selection_color = match opts.theme {
+        ThemeMode::SolarizedSepia | ThemeMode::GithubLight => Color::from_rgba8(56, 139, 253, 62),
+        _ => Color::from_rgba8(56, 139, 253, 88),
+    };
 
     // 1. Clear background
     fill_rect(pixmap, 0.0, 0.0, vw, vh, pal.bg_primary);
@@ -1283,29 +1605,6 @@ pub fn paint_document_with_options(
 
             if screen_y + vb.height < top_offset || screen_y > bottom_limit {
                 continue;
-            }
-
-            // --- Visual Text Selection Highlight ---
-            if let Some(ref sel) = opts.text_selection {
-                if sel.is_active {
-                    let min_b = sel.start_block.min(sel.end_block);
-                    let max_b = sel.start_block.max(sel.end_block);
-                    if vb.block_index >= min_b && vb.block_index <= max_b {
-                        let sel_bg = match opts.theme {
-                            ThemeMode::SolarizedSepia | ThemeMode::GithubLight => Color::from_rgba8(56, 139, 253, 45),
-                            _ => Color::from_rgba8(56, 139, 253, 65),
-                        };
-                        fill_rounded_rect(
-                            pixmap,
-                            block_x - 6.0,
-                            screen_y - 2.0,
-                            block_w + 12.0,
-                            vb.height + 4.0,
-                            4.0,
-                            sel_bg,
-                        );
-                    }
-                }
             }
 
             if let Some(block) = layout.blocks.get(vb.block_index) {
@@ -1414,8 +1713,13 @@ pub fn paint_document_with_options(
         draw_diagram_lightbox(painter, pixmap, font_system, &pal, opts, embed_cache, vw, vh);
     }
 
-    // Floating Tooltip (smooth fade + micro-settle) - Shielded when Lightbox is active
-    if !opts.diagram_lightbox.is_open {
+    // Native Right-Click Context Menu (floats above document & header)
+    if opts.context_menu.is_open && !opts.diagram_lightbox.is_open {
+        draw_context_menu(painter, pixmap, font_system, &pal, opts, vw, vh);
+    }
+
+    // Floating Tooltip (smooth fade + micro-settle) - Shielded when Lightbox or Context Menu is active
+    if !opts.diagram_lightbox.is_open && !opts.context_menu.is_open {
         let tip_alpha = if !opts.anim_ticked {
             if opts.hover.tooltip().is_some() { 1.0 } else { 0.0 }
         } else {
@@ -3138,6 +3442,96 @@ fn draw_bottom_status_bar(
     }
 }
 
+fn draw_context_menu(
+    painter: &mut Painter,
+    pixmap: &mut PixmapMut,
+    font_system: &mut FontSystem,
+    pal: &ThemePalette,
+    opts: &ViewOptions,
+    vw: f32,
+    vh: f32,
+) {
+    let menu = &opts.context_menu;
+    if !menu.is_open || menu.items.is_empty() {
+        return;
+    }
+
+    let menu_w = 216.0f32;
+    let pad_y = 6.0f32;
+    let row_h = 30.0f32;
+    let menu_h = pad_y * 2.0 + menu.items.len() as f32 * row_h;
+
+    let mx = menu.x.clamp(8.0, (vw - menu_w - 8.0).max(8.0));
+    let my = menu.y.clamp(HEADER_HEIGHT + 4.0, (vh - STATUS_BAR_HEIGHT - menu_h - 8.0).max(8.0));
+
+    // Ambient drop shadow + menu surface
+    fill_rounded_rect(pixmap, mx - 2.0, my + 4.0, menu_w + 4.0, menu_h + 4.0, 10.0, Color::from_rgba8(0, 0, 0, 92));
+    fill_rounded_rect(pixmap, mx, my, menu_w, menu_h, 8.0, pal.bg_secondary);
+    stroke_rounded_rect(pixmap, mx, my, menu_w, menu_h, 8.0, pal.border_default, 1.0);
+    painter.push_hitbox(mx, my, menu_w, menu_h, HoverTarget::ContextMenuBg);
+
+    for (idx, item) in menu.items.iter().enumerate() {
+        let ry = my + pad_y + idx as f32 * row_h;
+        let rx = mx + 5.0;
+        let rw = menu_w - 10.0;
+        let rh = row_h - 2.0;
+
+        if item.enabled {
+            painter.push_hitbox(rx, ry, rw, rh, HoverTarget::ContextMenuItem(idx));
+        }
+
+        let hovered = item.enabled && opts.hover == HoverTarget::ContextMenuItem(idx);
+        if hovered {
+            fill_rounded_rect(pixmap, rx, ry, rw, rh, 5.0, with_alpha(pal.accent, 0.22));
+            stroke_rounded_rect(pixmap, rx, ry, rw, rh, 5.0, with_alpha(pal.accent, 0.55), 1.0);
+        }
+
+        let label_col = if !item.enabled {
+            with_alpha(pal.text_muted, 0.55)
+        } else if hovered {
+            pal.text_heading
+        } else {
+            pal.text_primary
+        };
+
+        draw_ui_text_line(
+            painter,
+            pixmap,
+            font_system,
+            item.label,
+            rx + 10.0,
+            ry + 7.0,
+            12.0,
+            if hovered { Weight::SEMIBOLD } else { Weight::MEDIUM },
+            label_col,
+            BODY_FAMILIES,
+        );
+
+        if !item.shortcut.is_empty() {
+            let sw = measure_ui_text_width(font_system, item.shortcut, 10.5, Weight::NORMAL, MONO_FAMILIES);
+            let sc_col = if !item.enabled {
+                with_alpha(pal.text_muted, 0.42)
+            } else if hovered {
+                pal.accent_cyan
+            } else {
+                pal.text_muted
+            };
+            draw_ui_text_line(
+                painter,
+                pixmap,
+                font_system,
+                item.shortcut,
+                rx + rw - sw - 10.0,
+                ry + 8.0,
+                10.5,
+                Weight::NORMAL,
+                sc_col,
+                MONO_FAMILIES,
+            );
+        }
+    }
+}
+
 fn draw_floating_tooltip(
     painter: &mut Painter,
     pixmap: &mut PixmapMut,
@@ -3255,6 +3649,9 @@ fn draw_block(
 ) {
     painter.current_block_idx = vb.block_index;
     painter.block_match_counter = 0;
+    painter.block_char_cursor = 0;
+    painter.block_has_emitted_line = false;
+    painter.pending_line_sep = "";
     let sq = opts.search_query.trim();
     match block {
         MarkdownBlock::Heading { level, text, .. } => {
@@ -3624,21 +4021,24 @@ fn draw_callout(
     fill_rect(pixmap, x, y, bar_w, height, accent);
 
     let label = if title.is_empty() { kind.label() } else { title };
-    let title_h = draw_doc_text(
+    let title_spans = [InlineSpan::Bold(label.to_string())];
+    let title_h = draw_rich_spans_with_search(
         painter,
         pixmap,
         font_system,
-        label,
+        pal,
+        &title_spans,
+        search_query,
         x + bar_w + pad,
         y + pad - 2.0,
         inner_w,
         layout.config.base_font_size * 0.95,
-        Weight::BOLD,
-        Style::Normal,
         accent,
-        BODY_FAMILIES,
     );
 
+    if painter.block_has_emitted_line {
+        painter.pending_line_sep = "\n";
+    }
     draw_rich_spans_with_search(
         painter,
         pixmap,
@@ -3747,20 +4147,19 @@ fn draw_code_block(
         BODY_FAMILIES,
     );
 
-    // 4. Code body text below header
-    draw_doc_text(
+    // 4. Code body text below header (selectable + search-highlighted)
+    draw_code_text_with_search(
         painter,
         pixmap,
         font_system,
+        pal,
         code,
+        opts.search_query.trim(),
         x + pad,
         y + header_h + 6.0,
         (width - 2.0 * pad).max(40.0),
         code_size,
-        Weight::NORMAL,
-        Style::Normal,
         pal.text_primary,
-        MONO_FAMILIES,
     );
 }
 
@@ -4093,6 +4492,9 @@ fn draw_table(
     // 5. Render header cells (rich spans, bold)
     if y + header_h >= top_clip && y <= vh {
         for (i, cell) in table.headers.iter().enumerate().take(col_count) {
+            if i > 0 && painter.block_has_emitted_line {
+                painter.pending_line_sep = "\t";
+            }
             let cx = col_xs[i];
             let cw = col_widths[i];
             draw_table_cell_spans(
@@ -4111,9 +4513,12 @@ fn draw_table(
                 true,
             );
         }
-    } else if !sq_lower.is_empty() {
+    } else {
         for cell in table.headers.iter().take(col_count) {
-            painter.block_match_counter += count_spans_search_matches(&cell.spans, &sq_lower);
+            if !sq_lower.is_empty() {
+                painter.block_match_counter += count_spans_search_matches(&cell.spans, &sq_lower);
+            }
+            painter.block_char_cursor += cell.spans.iter().map(|s| s.text().chars().count()).sum::<usize>();
         }
     }
 
@@ -4123,6 +4528,9 @@ fn draw_table(
         let rh = row_heights.get(row_idx + 1).copied().unwrap_or(38.0);
         if ry + rh >= top_clip && ry <= vh {
             for (i, cell) in row.iter().enumerate().take(col_count) {
+                if painter.block_has_emitted_line {
+                    painter.pending_line_sep = if i == 0 { "\n" } else { "\t" };
+                }
                 let cx = col_xs[i];
                 let cw = col_widths[i];
                 draw_table_cell_spans(
@@ -4141,9 +4549,14 @@ fn draw_table(
                     false,
                 );
             }
-        } else if !sq_lower.is_empty() {
+        } else {
             for cell in row.iter().take(col_count) {
-                painter.block_match_counter += count_spans_search_matches(&cell.spans, &sq_lower);
+                if !sq_lower.is_empty() {
+                    painter.block_match_counter += count_spans_search_matches(&cell.spans, &sq_lower);
+                }
+                if ry + rh < top_clip {
+                    painter.block_char_cursor += cell.spans.iter().map(|s| s.text().chars().count()).sum::<usize>();
+                }
             }
         }
         ry += rh;
@@ -4297,6 +4710,7 @@ fn draw_list(
             if !sq_lower.is_empty() {
                 painter.block_match_counter += count_spans_search_matches(spans, &sq_lower);
             }
+            painter.block_char_cursor += spans.iter().map(|s| s.text().chars().count()).sum::<usize>();
             cursor_y += item_h + gap;
             continue;
         }
@@ -4304,7 +4718,7 @@ fn draw_list(
         let marker_x = x + 6.0;
         if ordered {
             let marker = format!("{}.", start + idx as u64);
-            draw_doc_text(
+            draw_doc_text_selectable(
                 painter,
                 pixmap,
                 font_system,
@@ -4317,11 +4731,15 @@ fn draw_list(
                 Style::Normal,
                 pal.accent,
                 BODY_FAMILIES,
+                false,
             );
         } else {
             fill_circle(pixmap, marker_x + 6.0, cursor_y + base_size * 0.85, 3.2, pal.accent);
         }
 
+        if painter.block_has_emitted_line {
+            painter.pending_line_sep = "\n";
+        }
         let used_h = draw_rich_spans_with_search(
             painter,
             pixmap,
@@ -4377,6 +4795,7 @@ fn draw_checklist(
             if !sq_lower.is_empty() {
                 painter.block_match_counter += count_spans_search_matches(spans, &sq_lower);
             }
+            painter.block_char_cursor += spans.iter().map(|s| s.text().chars().count()).sum::<usize>();
             cursor_y += item_h + gap;
             continue;
         }
@@ -4391,6 +4810,9 @@ fn draw_checklist(
             stroke_rounded_rect(pixmap, box_x, box_y, 16.0, 16.0, 4.0, pal.border_default, 1.5);
         }
 
+        if painter.block_has_emitted_line {
+            painter.pending_line_sep = "\n";
+        }
         let used_h = draw_rich_spans_with_search(
             painter,
             pixmap,
@@ -4537,7 +4959,8 @@ pub fn count_spans_search_matches(spans: &[InlineSpan], query_lower: &str) -> us
             | InlineSpan::BoldItalic(t) => total += find_case_insensitive_matches(t, query_lower).len(),
             InlineSpan::Link { text, .. } => total += find_case_insensitive_matches(text, query_lower).len(),
             InlineSpan::InlineCode(c) => total += find_case_insensitive_matches(c, query_lower).len(),
-            InlineSpan::InlineMath(_) | InlineSpan::Image { .. } => {}
+            InlineSpan::Image { alt, .. } => total += find_case_insensitive_matches(alt, query_lower).len(),
+            InlineSpan::InlineMath(_) => {}
         }
     }
     total
@@ -4555,7 +4978,10 @@ pub fn count_block_search_matches(block: &MarkdownBlock, query_lower: &str) -> u
     match block {
         MarkdownBlock::Heading { text, .. } => count_str(text, query_lower),
         MarkdownBlock::Paragraph(spans) | MarkdownBlock::Blockquote(spans) => count_spans_search_matches(spans, query_lower),
-        MarkdownBlock::Callout { content, .. } => count_spans_search_matches(content, query_lower),
+        MarkdownBlock::Callout { kind, title, content } => {
+            let label = if title.is_empty() { kind.label() } else { title.as_str() };
+            count_str(label, query_lower) + count_spans_search_matches(content, query_lower)
+        }
         MarkdownBlock::Table(table) => {
             let col_count = table.headers.len().max(1);
             let mut total = 0usize;
@@ -4626,6 +5052,7 @@ fn draw_ui_text_line_clipped(
         for ch in text.chars() {
             candidate.clear();
             candidate.push_str(&truncated);
+            candidate.push(ch);
             candidate.push('…');
             if measure_ui_text_width(font_system, &candidate, size, weight, family) > max_width {
                 break;
@@ -4646,7 +5073,7 @@ fn draw_ui_text_line_clipped(
     buffer.set_text(font_system, &display_str, attrs, Shaping::Advanced);
     buffer.shape_until_scroll(font_system, false);
 
-    blit_buffer(painter, pixmap, font_system, None, &buffer, x, y, to_cosmic_color(color), None);
+    blit_buffer(painter, pixmap, font_system, None, &buffer, x, y, to_cosmic_color(color), None, false);
     painter.give_buffer(buffer);
 }
 
@@ -4673,6 +5100,7 @@ fn measure_ui_text_width(
 }
 
 /// Multi-line document text with Thai tone-mark clearance (`ceil(size * 1.45 + 8px)`).
+#[allow(dead_code)]
 fn draw_doc_text(
     painter: &mut Painter,
     pixmap: &mut PixmapMut,
@@ -4686,6 +5114,24 @@ fn draw_doc_text(
     style: Style,
     color: Color,
     family: &'static str,
+) -> f32 {
+    draw_doc_text_selectable(painter, pixmap, font_system, text, x, y, max_width, size, weight, style, color, family, true)
+}
+
+fn draw_doc_text_selectable(
+    painter: &mut Painter,
+    pixmap: &mut PixmapMut,
+    font_system: &mut FontSystem,
+    text: &str,
+    x: f32,
+    y: f32,
+    max_width: f32,
+    size: f32,
+    weight: Weight,
+    style: Style,
+    color: Color,
+    family: &'static str,
+    record_selection: bool,
 ) -> f32 {
     let line_height = doc_line_height(size);
     let metrics = Metrics::new(size, line_height);
@@ -4707,8 +5153,121 @@ fn draw_doc_text(
     buffer.set_text(font_system, &hinted, attrs, Shaping::Advanced);
     buffer.shape_until_scroll(font_system, false);
 
-    blit_buffer(painter, pixmap, font_system, None, &buffer, x, y, to_cosmic_color(color), None);
+    blit_buffer(painter, pixmap, font_system, None, &buffer, x, y, to_cosmic_color(color), None, record_selection);
 
+    let line_count = buffer.layout_runs().count().max(1);
+    painter.give_buffer(buffer);
+    line_count as f32 * line_height
+}
+
+/// Monospace code block text with both character-level selection and Ctrl+F search highlights.
+fn draw_code_text_with_search(
+    painter: &mut Painter,
+    pixmap: &mut PixmapMut,
+    font_system: &mut FontSystem,
+    pal: &ThemePalette,
+    code: &str,
+    search_query: &str,
+    x: f32,
+    y: f32,
+    max_width: f32,
+    size: f32,
+    color: Color,
+) -> f32 {
+    let sq_lower = search_query.trim().to_lowercase();
+    if sq_lower.is_empty() {
+        return draw_doc_text_selectable(
+            painter,
+            pixmap,
+            font_system,
+            code,
+            x,
+            y,
+            max_width,
+            size,
+            Weight::NORMAL,
+            Style::Normal,
+            color,
+            MONO_FAMILIES,
+            true,
+        );
+    }
+
+    let matches = find_case_insensitive_matches(code, &sq_lower);
+    if matches.is_empty() {
+        return draw_doc_text_selectable(
+            painter,
+            pixmap,
+            font_system,
+            code,
+            x,
+            y,
+            max_width,
+            size,
+            Weight::NORMAL,
+            Style::Normal,
+            color,
+            MONO_FAMILIES,
+            true,
+        );
+    }
+
+    let line_height = doc_line_height(size);
+    let metrics = Metrics::new(size, line_height);
+    let mut buffer = painter.take_buffer(font_system, metrics);
+    buffer.set_wrap(font_system, Wrap::WordOrGlyph);
+    buffer.set_size(font_system, Some(max_width.max(1.0)), None);
+
+    let base_col = to_cosmic_color(color);
+    let active_search = painter.frame_active_search;
+    let cur_block = painter.current_block_idx;
+    let mut local_match_counter = painter.block_match_counter;
+
+    let mut segs: Vec<(&str, CosmicColor, Weight, usize)> = Vec::with_capacity(matches.len() * 2 + 1);
+    let mut cursor = 0usize;
+    for (ms, me) in matches {
+        if ms > cursor {
+            segs.push((&code[cursor..ms], base_col, Weight::NORMAL, META_NORMAL));
+        }
+        let local_idx = local_match_counter;
+        local_match_counter += 1;
+        let is_active = active_search == Some((cur_block, local_idx));
+        segs.push((
+            &code[ms..me],
+            if is_active {
+                CosmicColor::rgba(15, 23, 42, 255)
+            } else {
+                CosmicColor::rgba(255, 255, 255, 255)
+            },
+            Weight::BOLD,
+            if is_active { META_SEARCH_ACTIVE } else { META_SEARCH_MATCH },
+        ));
+        cursor = me;
+    }
+    if cursor < code.len() {
+        segs.push((&code[cursor..], base_col, Weight::NORMAL, META_NORMAL));
+    }
+    painter.block_match_counter = local_match_counter;
+
+    let default_attrs = Attrs::new().family(Family::Name(MONO_FAMILIES)).color(base_col);
+    buffer.set_rich_text(
+        font_system,
+        segs.iter().map(|&(s, c, w, m)| {
+            (
+                s,
+                Attrs::new()
+                    .family(Family::Name(MONO_FAMILIES))
+                    .weight(w)
+                    .color(c)
+                    .metadata(m),
+            )
+        }),
+        default_attrs,
+        Shaping::Advanced,
+    );
+    buffer.shape_until_scroll(font_system, false);
+
+    blit_buffer(painter, pixmap, font_system, Some(pal), &buffer, x, y, base_col, None, true);
     let line_count = buffer.layout_runs().count().max(1);
     painter.give_buffer(buffer);
     line_count as f32 * line_height
@@ -4866,14 +5425,18 @@ fn draw_rich_spans_with_search(
                 BODY_FAMILIES,
                 META_NORMAL,
             ),
-            InlineSpan::InlineCode(t) => prepared.push(PreparedSpan {
-                text: format!(" {} ", t),
-                color: to_cosmic_color(pal.code_red),
-                weight: Weight::NORMAL,
-                style: Style::Normal,
-                family: MONO_FAMILIES,
-                meta: META_INLINE_CODE,
-            }),
+            InlineSpan::InlineCode(t) => {
+                let padded = format!(" {} ", t);
+                push_with_search(
+                    &mut prepared,
+                    &padded,
+                    to_cosmic_color(pal.code_red),
+                    Weight::NORMAL,
+                    Style::Normal,
+                    MONO_FAMILIES,
+                    META_INLINE_CODE,
+                );
+            }
             InlineSpan::Link { text, url } => {
                 let link_idx = link_urls.len();
                 link_urls.push(url.clone());
@@ -4947,6 +5510,7 @@ fn draw_rich_spans_with_search(
         y,
         to_cosmic_color(base_color),
         Some(&link_urls),
+        true,
     );
 
     let line_count = buffer.layout_runs().count().max(1);
@@ -4973,12 +5537,159 @@ fn blit_buffer(
     origin_y: f32,
     color: CosmicColor,
     link_urls: Option<&[String]>,
+    record_selection: bool,
 ) {
     let vh = pixmap.height() as f32;
+    let mut prev_line_i: Option<usize> = None;
+    let mut prev_byte_end: usize = 0;
+
     for run in buffer.layout_runs() {
         let line_top = origin_y + run.line_top;
         let line_bottom = line_top + run.line_height;
-        if line_bottom < 0.0 || line_top > vh {
+        let visible = !(line_bottom < 0.0 || line_top > vh);
+
+        // Character-level selection recording & Pass 0 highlight (exact glyph X coordinates)
+        if record_selection && !run.glyphs.is_empty() {
+            let line_byte_start = run.glyphs.iter().map(|g| g.start).min().unwrap_or(0);
+            let line_byte_end = run.glyphs.iter().map(|g| g.end).max().unwrap_or(line_byte_start);
+            if let Some(raw_slice) = run.text.get(line_byte_start..line_byte_end) {
+                let slice_bytes = raw_slice.len();
+                let mut clean_text = String::with_capacity(slice_bytes);
+                let mut byte_to_char = vec![0usize; slice_bytes + 1];
+                let mut char_count = 0usize;
+                for (b_off, ch) in raw_slice.char_indices() {
+                    let ch_len = ch.len_utf8();
+                    let cur_idx = char_count;
+                    if ch != '\u{200B}' {
+                        clean_text.push(ch);
+                        char_count += 1;
+                    }
+                    for b in b_off..(b_off + ch_len).min(slice_bytes) {
+                        byte_to_char[b] = cur_idx;
+                    }
+                }
+                byte_to_char[slice_bytes] = char_count;
+
+                let sep_before = if prev_line_i.is_none() {
+                    std::mem::take(&mut painter.pending_line_sep)
+                } else if prev_line_i == Some(run.line_i) {
+                    if prev_byte_end < line_byte_start
+                        && run
+                            .text
+                            .get(prev_byte_end..line_byte_start)
+                            .is_some_and(|gap| gap.chars().any(|c| c.is_whitespace()))
+                    {
+                        " "
+                    } else {
+                        ""
+                    }
+                } else {
+                    "\n"
+                };
+                prev_line_i = Some(run.line_i);
+                prev_byte_end = line_byte_end;
+
+                let char_start = painter.block_char_cursor;
+                let char_end = char_start + char_count;
+                painter.block_char_cursor = char_end;
+                painter.block_has_emitted_line = true;
+
+                if !visible {
+                    continue;
+                }
+
+                if char_count > 0 {
+                    let mut x0s = vec![f32::MAX; char_count];
+                    let mut x1s = vec![f32::MIN; char_count];
+                    for g in run.glyphs.iter() {
+                        let gs = g.start.saturating_sub(line_byte_start).min(slice_bytes);
+                        let ge = g.end.saturating_sub(line_byte_start).min(slice_bytes);
+                        let c0 = byte_to_char[gs];
+                        let c1 = byte_to_char[ge];
+                        let gx0 = origin_x + g.x;
+                        let gx1 = gx0 + g.w;
+                        if c1 > c0 {
+                            let span_n = (c1 - c0) as f32;
+                            let step = g.w / span_n;
+                            for k in c0..c1 {
+                                let lx0 = gx0 + (k - c0) as f32 * step;
+                                let lx1 = lx0 + step;
+                                x0s[k] = x0s[k].min(lx0);
+                                x1s[k] = x1s[k].max(lx1);
+                            }
+                        } else if c0 < char_count {
+                            x0s[c0] = x0s[c0].min(gx0);
+                            x1s[c0] = x1s[c0].max(gx1);
+                        }
+                    }
+
+                    // Fill any unmapped chars (e.g. combining-only or zero-width spaces) smoothly
+                    let mut last_x = origin_x;
+                    let mut char_boxes = Vec::with_capacity(char_count);
+                    for k in 0..char_count {
+                        let mut a = x0s[k];
+                        let mut b = x1s[k];
+                        if a == f32::MAX || b == f32::MIN {
+                            a = last_x;
+                            b = last_x + 4.0;
+                        }
+                        if b < a {
+                            b = a;
+                        }
+                        last_x = b;
+                        char_boxes.push((a, b));
+                    }
+
+                    let x_left = char_boxes.first().map(|c| c.0).unwrap_or(origin_x);
+                    let x_right = char_boxes.last().map(|c| c.1).unwrap_or(origin_x + run.line_w);
+
+                    // Pass 0: Paint pixel-exact selection highlight behind glyphs
+                    if let Some((sb, sc, eb, ec)) = painter.frame_selection {
+                        let b_idx = painter.current_block_idx;
+                        if b_idx >= sb && b_idx <= eb {
+                            let want_s = if b_idx == sb { sc } else { 0 };
+                            let want_e = if b_idx == eb { ec } else { usize::MAX };
+                            let ov_s = want_s.max(char_start);
+                            let ov_e = want_e.min(char_end);
+                            if ov_s < ov_e {
+                                let rel_s = ov_s - char_start;
+                                let rel_e = (ov_e - char_start).min(char_count);
+                                if rel_s < rel_e {
+                                    let hl_x0 = char_boxes[rel_s].0;
+                                    let hl_x1 = char_boxes[rel_e - 1].1;
+                                    let hl_h = (run.line_height * 0.78).max(18.0);
+                                    let hl_y = line_top + (run.line_height - hl_h) * 0.5 + 1.0;
+                                    fill_rounded_rect(
+                                        pixmap,
+                                        hl_x0 - 1.0,
+                                        hl_y,
+                                        (hl_x1 - hl_x0 + 2.0).max(4.0),
+                                        hl_h,
+                                        3.0,
+                                        painter.frame_selection_color,
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    painter.text_lines.push(SelectableLine {
+                        block_idx: painter.current_block_idx,
+                        y_top: line_top,
+                        y_bottom: line_bottom,
+                        x_left,
+                        x_right,
+                        char_start,
+                        char_end,
+                        text: clean_text,
+                        char_boxes,
+                        sep_before,
+                    });
+                }
+            } else if !visible {
+                continue;
+            }
+        } else if !visible {
             continue;
         }
 

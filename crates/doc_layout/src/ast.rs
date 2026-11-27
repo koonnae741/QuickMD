@@ -253,7 +253,7 @@ fn parse_badge_color(col: &str) -> [u8; 4] {
         "purple" => [139, 92, 246, 255],
         _ => {
             let hex = lower.trim_start_matches('#');
-            if hex.len() == 6 {
+            if hex.len() == 6 && hex.is_ascii() {
                 if let (Ok(r), Ok(g), Ok(b)) = (
                     u8::from_str_radix(&hex[0..2], 16),
                     u8::from_str_radix(&hex[2..4], 16),

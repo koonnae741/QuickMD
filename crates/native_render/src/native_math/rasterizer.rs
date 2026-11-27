@@ -10,7 +10,7 @@ use super::error::MathError;
 use super::font::{MathFontContext, ShapedText};
 use super::layout::{MathBox, PathPaint, Primitive};
 
-pub const MAX_DIMENSION: u32 = 16_384;
+pub const MAX_DIMENSION: u32 = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderOptions {

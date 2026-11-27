@@ -14,7 +14,7 @@
              Description="QuickMD 3.0 Pure Native Markdown Reader" 
              Comments="QuickMD 3.0 Pure Native Rust Markdown Reader by koonnae741" />
 
-    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     
     <MediaTemplate EmbedCab="yes" />
 
@@ -55,18 +55,31 @@
         <!-- File Associations: .md, .markdown, .mdown, .mkd -->
         <RegistryValue Root="HKCR" Key=".md" Type="string" Value="QuickMD.Document" />
         <RegistryValue Root="HKCR" Key=".md" Name="Content Type" Type="string" Value="text/markdown" />
+        <RegistryValue Root="HKCR" Key=".md\OpenWithProgids" Name="QuickMD.Document" Type="string" Value="" />
         <RegistryValue Root="HKCR" Key=".markdown" Type="string" Value="QuickMD.Document" />
         <RegistryValue Root="HKCR" Key=".markdown" Name="Content Type" Type="string" Value="text/markdown" />
+        <RegistryValue Root="HKCR" Key=".markdown\OpenWithProgids" Name="QuickMD.Document" Type="string" Value="" />
         <RegistryValue Root="HKCR" Key=".mdown" Type="string" Value="QuickMD.Document" />
         <RegistryValue Root="HKCR" Key=".mdown" Name="Content Type" Type="string" Value="text/markdown" />
+        <RegistryValue Root="HKCR" Key=".mdown\OpenWithProgids" Name="QuickMD.Document" Type="string" Value="" />
         <RegistryValue Root="HKCR" Key=".mkd" Type="string" Value="QuickMD.Document" />
         <RegistryValue Root="HKCR" Key=".mkd" Name="Content Type" Type="string" Value="text/markdown" />
+        <RegistryValue Root="HKCR" Key=".mkd\OpenWithProgids" Name="QuickMD.Document" Type="string" Value="" />
 
         <!-- Document Type Handler -->
         <RegistryValue Root="HKCR" Key="QuickMD.Document" Type="string" Value="Markdown Document" />
         <RegistryValue Root="HKCR" Key="QuickMD.Document\DefaultIcon" Type="string" Value="[INSTALLFOLDER]QuickMD.exe,0" />
         <RegistryValue Root="HKCR" Key="QuickMD.Document\shell\open" Type="string" Value="Open with QuickMD" />
         <RegistryValue Root="HKCR" Key="QuickMD.Document\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]QuickMD.exe&quot; &quot;%1&quot;" />
+
+        <!-- Registered Application Entry for Windows Open With / Default Apps -->
+        <RegistryValue Root="HKCR" Key="Applications\QuickMD.exe" Name="FriendlyAppName" Type="string" Value="QuickMD" />
+        <RegistryValue Root="HKCR" Key="Applications\QuickMD.exe\DefaultIcon" Type="string" Value="[INSTALLFOLDER]QuickMD.exe,0" />
+        <RegistryValue Root="HKCR" Key="Applications\QuickMD.exe\shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]QuickMD.exe&quot; &quot;%1&quot;" />
+        <RegistryValue Root="HKCR" Key="Applications\QuickMD.exe\SupportedTypes" Name=".md" Type="string" Value="" />
+        <RegistryValue Root="HKCR" Key="Applications\QuickMD.exe\SupportedTypes" Name=".markdown" Type="string" Value="" />
+        <RegistryValue Root="HKCR" Key="Applications\QuickMD.exe\SupportedTypes" Name=".mdown" Type="string" Value="" />
+        <RegistryValue Root="HKCR" Key="Applications\QuickMD.exe\SupportedTypes" Name=".mkd" Type="string" Value="" />
 
         <!-- Right-Click Context Menu on Any File -->
         <RegistryValue Root="HKCR" Key="*\shell\OpenWithQuickMD" Type="string" Value="Open with QuickMD" />
